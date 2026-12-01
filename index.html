@@ -294,6 +294,14 @@ tr.task-row-flash > td { animation: taskRowFlash 1.6s ease; }
 .checkbox-group { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
 .checkbox-group label { display: flex; align-items: center; gap: 6px; padding: 4px 0; cursor: pointer; font-size: 13px; }
 .checkbox-group label:hover { background: var(--bg-light); }
+/* 任务复选框列表：项目名称 + 搜索/筛选工具条 */
+.task-picker-tools { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.task-picker-search { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; outline: none; background: var(--bg-white); color: var(--text); }
+.task-picker-search:focus { border-color: var(--primary); }
+.task-picker-project { width: 150px; padding: 6px 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; outline: none; background: var(--bg-white); color: var(--text); }
+.task-picker-count { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.task-picker .checkbox-group label .tp-project { color: var(--text-secondary); }
+.task-picker-empty { padding: 10px 8px; font-size: 12px; color: var(--text-muted); text-align: center; }
 
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; flex-shrink: 0; }
 .stat-card { background: var(--bg-white); border-radius: 8px; padding: 12px 16px; text-align: center; box-shadow: 0 1px 3px var(--shadow); }
@@ -2615,6 +2623,70 @@ function escAttr(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// 任务复选列表通用组件：[项目号] 项目名称 任务名 + 搜索框 + 项目筛选。
+// 三个弹窗（临时事项 / 交付件阻塞 / 交付件占用）共用，避免各自重复实现。
+// 参数：tasks=未完成任务数组, opts={ cbClass, selectedIds, id }
+function renderTaskPickerHtml(tasks, opts) {
+  const cbClass = opts.cbClass;
+  const selected = opts.selectedIds || [];
+  const pid = opts.id;
+  const noTaskHint = '<p style="color:var(--text-muted); font-size:13px; padding:8px;">暂无未完成任务</p>';
+  if (!tasks || tasks.length === 0) return noTaskHint;
+
+  // 项目下拉选项：按项目号去重，带上项目名称
+  const projMap = {};
+  tasks.forEach(t => { if (!projMap[t.projectName]) projMap[t.projectName] = t.projectTitle || ''; });
+  const projOptions = Object.keys(projMap).sort().map(pn =>
+    `<option value="${escAttr(pn)}">${escAttr(pn + (projMap[pn] ? ' ' + projMap[pn] : ''))}</option>`
+  ).join('');
+
+  const rows = tasks.map(t => {
+    const disabled = !isDelayAffectable(t);
+    // 暂停/未开始的任务永不预置 checked：保存时按 :checked 收集，disabled+checked 也会被收进去
+    const checked = !disabled && selected.indexOf(t.id) >= 0;
+    const note = disabled ? (t.status === '暂停' ? '已暂停，期间不计延期' : '未开始，暂不计延期') : '';
+    const title = disabled ? (t.status === '暂停' ? '暂停期间不计延期' : '未开始的任务不参与顺延') : '';
+    const titleHtml = t.projectTitle ? `<span class="tp-project">${escAttr(t.projectTitle)}</span> ` : '';
+    const searchText = [t.projectName, t.projectTitle, t.taskName, note].filter(Boolean).join(' ');
+    return `<label${disabled ? ` style="opacity:.55;" title="${escAttr(title)}"` : ''} data-pn="${escAttr(t.projectName || '')}" data-search="${escAttr(searchText.toLowerCase())}">` +
+      `<input type="checkbox" value="${escAttr(t.id)}" class="${cbClass}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}>` +
+      `[${escAttr(t.projectName || '')}] ${titleHtml}${escAttr(t.taskName || '')}${note ? `（${escAttr(note)}）` : ''}</label>`;
+  }).join('');
+
+  return `<div class="task-picker" id="tp-${pid}">` +
+    `<div class="task-picker-tools">` +
+      `<input type="text" class="task-picker-search" id="tp-search-${pid}" placeholder="搜索项目号 / 项目名称 / 任务名称…" oninput="filterTaskPicker('${pid}')">` +
+      `<select class="task-picker-project" id="tp-proj-${pid}" onchange="filterTaskPicker('${pid}')"><option value="">全部项目</option>${projOptions}</select>` +
+      `<span class="task-picker-count"></span>` +
+    `</div>` +
+    `<div class="checkbox-group">${rows}</div>` +
+    `<div class="task-picker-empty" style="display:none;">没有匹配的任务</div>` +
+  `</div>`;
+}
+
+// 按搜索词 + 项目筛选任务复选列表（仅改显示，不改勾选状态）
+function filterTaskPicker(pid) {
+  const wrap = document.getElementById('tp-' + pid);
+  if (!wrap) return;
+  const searchEl = document.getElementById('tp-search-' + pid);
+  const projEl = document.getElementById('tp-proj-' + pid);
+  const q = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
+  const proj = projEl ? projEl.value : '';
+  const labels = wrap.querySelectorAll('.checkbox-group label');
+  let shown = 0;
+  labels.forEach(l => {
+    const hay = l.getAttribute('data-search') || '';
+    const pn = l.getAttribute('data-pn') || '';
+    const ok = (!q || hay.indexOf(q) >= 0) && (!proj || pn === proj);
+    l.style.display = ok ? '' : 'none';
+    if (ok) shown++;
+  });
+  const emptyEl = wrap.querySelector('.task-picker-empty');
+  if (emptyEl) emptyEl.style.display = shown === 0 ? '' : 'none';
+  const cntEl = wrap.querySelector('.task-picker-count');
+  if (cntEl) cntEl.textContent = labels.length ? `显示 ${shown}/${labels.length}` : '';
+}
+
 function projectAttrSelectHtml(projectName, projectAttrs) {
   const cur = (projectAttrs && projectAttrs[projectName]) || '';
   const opt = function(v) { return `<option value="${v}"${cur === v ? ' selected' : ''}>${v || '未设置'}</option>`; };
@@ -2842,10 +2914,11 @@ function showTempForm(tempId, forcePlanned) {
   const title = item ? (isExpected ? '编辑预期事件' : '编辑临时事项') : (isExpected ? '新建预期事件' : '新建临时事项');
   const incompleteTasks = data.tasks.filter(t => t.status !== '已完成');
 
-  const taskCheckboxes = incompleteTasks.map(t => !isDelayAffectable(t)
-    ? `<label style="opacity:.55;" title="${t.status === '暂停' ? '暂停期间不计延期' : '未开始的任务不参与顺延'}"><input type="checkbox" value="${t.id}" class="temp-task-cb" disabled>[${t.projectName}] ${t.taskName}（${t.status === '暂停' ? '已暂停，期间不计延期' : '未开始，暂不计延期'}）</label>`
-    : `<label><input type="checkbox" value="${t.id}" class="temp-task-cb" ${item && item.affectedTaskIds.includes(t.id) ? 'checked' : ''}>[${t.projectName}] ${t.taskName}</label>`
-  ).join('');
+  const taskCheckboxes = renderTaskPickerHtml(incompleteTasks, {
+    cbClass: 'temp-task-cb',
+    selectedIds: item && item.affectedTaskIds ? item.affectedTaskIds : [],
+    id: 'temp'
+  });
 
   // Reset pending files; for edit, pre-populate with existing attachments (as metadata, not actual File objects)
   _pendingFiles = [];
@@ -2926,9 +2999,7 @@ function showTempForm(tempId, forcePlanned) {
     <div class="form-row" id="mTempTaskSelectRow" style="display:${item && item.impactType === 'specific' ? 'flex' : 'none'};">
       <div class="form-group" style="min-width:100%;">
         <label>选择受影响的任务（未完成任务）</label>
-        ${incompleteTasks.length > 0 ?
-          `<div class="checkbox-group">${taskCheckboxes}</div>` :
-          '<p style="color:#999; font-size:13px; padding:8px;">暂无未完成任务</p>'}
+        ${taskCheckboxes}
       </div>
     </div>
     ${uploadSection}
@@ -4087,14 +4158,16 @@ function showDeliveryForm(deliveryId, forcePlanned) {
   const title = item ? (isExpected ? '编辑预期交付件' : '编辑交付件更新') : (isExpected ? '新建预期交付件' : '新建交付件更新');
   const incompleteTasks = data.tasks.filter(t => t.status !== '已完成');
 
-  const blockCheckboxes = incompleteTasks.map(t => !isDelayAffectable(t)
-    ? `<label style="opacity:.55;" title="${t.status === '暂停' ? '暂停期间不计延期' : '未开始的任务不参与顺延'}"><input type="checkbox" value="${t.id}" class="delivery-block-task-cb" disabled>[${t.projectName}] ${t.taskName}（${t.status === '暂停' ? '已暂停，期间不计延期' : '未开始，暂不计延期'}）</label>`
-    : `<label><input type="checkbox" value="${t.id}" class="delivery-block-task-cb" ${item && item.blockAffectedTaskIds && item.blockAffectedTaskIds.includes(t.id) ? 'checked' : ''}>[${t.projectName}] ${t.taskName}</label>`
-  ).join('');
-  const processCheckboxes = incompleteTasks.map(t => !isDelayAffectable(t)
-    ? `<label style="opacity:.55;" title="${t.status === '暂停' ? '暂停期间不计延期' : '未开始的任务不参与顺延'}"><input type="checkbox" value="${t.id}" class="delivery-process-task-cb" disabled>[${t.projectName}] ${t.taskName}（${t.status === '暂停' ? '已暂停，期间不计延期' : '未开始，暂不计延期'}）</label>`
-    : `<label><input type="checkbox" value="${t.id}" class="delivery-process-task-cb" ${item && item.processAffectedTaskIds && item.processAffectedTaskIds.includes(t.id) ? 'checked' : ''}>[${t.projectName}] ${t.taskName}</label>`
-  ).join('');
+  const blockCheckboxes = renderTaskPickerHtml(incompleteTasks, {
+    cbClass: 'delivery-block-task-cb',
+    selectedIds: item && item.blockAffectedTaskIds ? item.blockAffectedTaskIds : [],
+    id: 'deliveryBlock'
+  });
+  const processCheckboxes = renderTaskPickerHtml(incompleteTasks, {
+    cbClass: 'delivery-process-task-cb',
+    selectedIds: item && item.processAffectedTaskIds ? item.processAffectedTaskIds : [],
+    id: 'deliveryProcess'
+  });
 
   _pendingFiles = [];
   var existingAttachmentsHtml = '';
@@ -4178,9 +4251,7 @@ function showDeliveryForm(deliveryId, forcePlanned) {
     <div class="form-row" id="mDeliveryBlockTaskSelectRow" style="display:${item && item.blockImpactType === 'specific' ? 'flex' : 'none'};">
       <div class="form-group" style="min-width:100%;">
         <label>被交付件阻塞的任务</label>
-        ${incompleteTasks.length > 0 ?
-          `<div class="checkbox-group">${blockCheckboxes}</div>` :
-          '<p style="color:#999; font-size:13px; padding:8px;">暂无未完成任务</p>'}
+        ${blockCheckboxes}
       </div>
     </div>
     <div style="margin:16px 0 8px; font-size:13px; font-weight:600; color:var(--text-primary);">影响二：处理交付件占用工时</div>
@@ -4196,9 +4267,7 @@ function showDeliveryForm(deliveryId, forcePlanned) {
     <div class="form-row" id="mDeliveryProcessTaskSelectRow" style="display:${item && item.processImpactType === 'specific' ? 'flex' : 'none'};">
       <div class="form-group" style="min-width:100%;">
         <label>因处理而被占用的任务</label>
-        ${incompleteTasks.length > 0 ?
-          `<div class="checkbox-group">${processCheckboxes}</div>` :
-          '<p style="color:#999; font-size:13px; padding:8px;">暂无未完成任务</p>'}
+        ${processCheckboxes}
       </div>
     </div>
     ${uploadSection}
@@ -6452,6 +6521,8 @@ function initEnterToSubmit() {
     if (t) {
       const tag = (t.tagName || '').toUpperCase();
       if (tag === 'TEXTAREA' || t.isContentEditable) return;
+      // 任务列表搜索框/项目筛选回车不提交表单（搜索框回车仅用于筛选）
+      if (t.classList && (t.classList.contains('task-picker-search') || t.classList.contains('task-picker-project'))) return;
       // 焦点在按钮上时交给浏览器原生行为（回车 = 点击该按钮，如「取消」不会被误当保存）
       if (tag === 'BUTTON' || tag === 'A') return;
     }
