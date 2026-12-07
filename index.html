@@ -2191,6 +2191,7 @@ function saveTask(taskId, projectName) {
       unplanned: isUnplanned
     };
     data.tasks.push(newTask);
+    markSessionAdded(newTask.id); // 本次会话新增，渲染时临时置底
     // 新建任务时填的项目名称同样是项目级的：与该项目已有任务对齐（避免同一项目两种名称）
     if ((data.tasks || []).some(t => t.id !== newTask.id && t.projectName === inputProjectName)) {
       titleSynced = syncProjectTitleAcrossTasks(data, inputProjectName, projectTitle, newTask.id);
@@ -2533,6 +2534,26 @@ let _editingPlanProject = null;
 // 记录进入编辑态时各任务原始计划快照，用于判断哪些字段真的被改动
 let _planEditSnapshot = {};
 
+// ===== 任务显示排序 =====
+// 本次会话内新增的任务 id：渲染时临时置底，刷新/重新进入页面后内存变量清空 → 恢复按开始时间排序
+const _sessionAddedTaskIds = new Set();
+function markSessionAdded(id) { if (id) _sessionAddedTaskIds.add(id); }
+function clearSessionAdded() { _sessionAddedTaskIds.clear(); }
+// 任务组内排序：先普通任务、后会话内新增；各自按开始日期升序，无日期的排本组末尾
+function sortTasksForDisplay(list) {
+  const key = t => String(t.startDate || '').slice(0, 10);
+  return list.slice().sort((a, b) => {
+    const an = _sessionAddedTaskIds.has(a.id) ? 1 : 0;
+    const bn = _sessionAddedTaskIds.has(b.id) ? 1 : 0;
+    if (an !== bn) return an - bn;
+    const ka = key(a), kb = key(b);
+    if (ka && kb && ka !== kb) return ka.localeCompare(kb);
+    if (ka && !kb) return -1;
+    if (!ka && kb) return 1;
+    return 0;
+  });
+}
+
 function togglePlanEdit(project) {
   if (_editingPlanProject === project) { cancelPlanEdit(); return; }
   if (_editingPlanProject) {
@@ -2680,6 +2701,8 @@ function renderTasks() {
     if (!groups[t.projectName]) groups[t.projectName] = [];
     groups[t.projectName].push(t);
   });
+  // 组内排序：默认按开始时间；本次会话新增的任务临时置底（刷新后恢复按时间）
+  Object.keys(groups).forEach(p => { groups[p] = sortTasksForDisplay(groups[p]); });
 
   // Hide projects with no pending tasks (default on)
   const hideCompletedProjects = document.getElementById('hideCompletedProjects').checked;
@@ -6325,6 +6348,7 @@ function importData(event) {
       const data = loadData();
       if (choice) {
         // Overwrite
+        clearSessionAdded();
         saveData(imported);
         showToast('数据已覆盖导入');
       } else {
@@ -6335,6 +6359,7 @@ function importData(event) {
         imported.tasks.forEach(t => {
           if (!existingTaskIds.has(t.id)) {
             data.tasks.push(t);
+            markSessionAdded(t.id);
           }
         });
         imported.tempItems.forEach(t => {
@@ -7328,6 +7353,7 @@ async function ghPull() {
       throw new Error('远端文件不是合法 JSON，已中止覆盖（远端 ' + Math.round((remote.size || 0) / 1024) + ' KB；内容开头：' + (head || '空') + '）');
     }
     if (!obj || !Array.isArray(obj.tasks)) throw new Error('远端文件结构异常（缺少 tasks 数组），已中止覆盖');
+    clearSessionAdded(); // 整体覆盖后不再保留旧的新增置底标记
     saveData(obj); // 经 saveData 写入，落在撤回栈内，可撤回
     let attNote = '', attDetails = '';
     if (cfg.syncAttachments) {
@@ -7612,7 +7638,7 @@ function executeBatchImport() {
 
   const data = loadData();
   importPreviewData.forEach(item => {
-    data.tasks.push({
+    const nt = {
       id: genId(),
       projectName: item.projectName,
       projectTitle: item.projectTitle || '',
@@ -7624,7 +7650,9 @@ function executeBatchImport() {
       pauseRecords: [],
       currentEndDate: item.plannedEndDate,
       createdAt: new Date().toISOString()
-    });
+    };
+    data.tasks.push(nt);
+    markSessionAdded(nt.id);
   });
   saveData(data);
   showToast(`成功导入 ${importPreviewData.length} 条任务`);
@@ -7829,6 +7857,7 @@ function executeBatchSupplement() {
       createdAt: new Date().toISOString()
     };
     data.tasks.push(task);
+    markSessionAdded(task.id);
     // 任务有开始时间 → 从开始时间起算临时事项；否则退回「计划编制时间」
     const effStart = item.startDate ? (toDT(item.startDate) > startDT ? toDT(item.startDate) : startDT) : startDT;
     totalLinked += linkHistoryTempItemsToTask(task, effStart, nowDT, data);
