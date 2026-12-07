@@ -254,6 +254,14 @@ tr:hover { background: var(--bg-light); }
 .project-group-title { font-size: 14px; font-weight: 600; color: var(--primary); position: sticky; top: 0; z-index: 2; background: var(--bg-white); padding: 8px 0 6px; border-bottom: 2px solid var(--bg-primary-light); }
 .btn-add-task { margin-left:10px; padding:2px 10px; font-size:14px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--primary); cursor:pointer; vertical-align:middle; }
 .btn-add-task:hover { background:var(--bg-primary-light); }
+.btn-edit-plan { margin-left:10px; padding:2px 10px; font-size:12px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--primary); cursor:pointer; vertical-align:middle; }
+.btn-edit-plan:hover { background:var(--bg-primary-light); }
+.btn-plan-save { margin-left:10px; padding:2px 10px; font-size:12px; line-height:1.4; border:1px solid var(--primary); border-radius:4px; background:var(--primary); color:#fff; cursor:pointer; vertical-align:middle; }
+.btn-plan-cancel { margin-left:6px; padding:2px 10px; font-size:12px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--text-secondary); cursor:pointer; vertical-align:middle; }
+/* 原始计划批量编辑：行内输入框 */
+.plan-inline-input { width:100%; max-width:100%; padding:3px 6px; font-size:13px; border:1px solid var(--primary); border-radius:4px; background:var(--bg-white); color:var(--text); box-sizing:border-box; }
+.plan-inline-input:focus { outline:2px solid var(--bg-primary-light); }
+.project-group.plan-editing td { background:#fffdf5; }
 .project-attr-select { padding: 4px 6px; font-size: 13px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-white); cursor: pointer; max-width: 110px; }
 
 .empty-state { text-align: center; padding: 40px; color: var(--text-muted); }
@@ -2519,6 +2527,95 @@ function getUniqueProjects() {
   return getUniqueProjectsFromData(loadData());
 }
 
+// ===== 项目原始计划批量编辑 =====
+// 当前正在批量编辑原始计划的项目号（同一时刻只允许一个项目处于编辑态）
+let _editingPlanProject = null;
+// 记录进入编辑态时各任务原始计划快照，用于判断哪些字段真的被改动
+let _planEditSnapshot = {};
+
+function togglePlanEdit(project) {
+  if (_editingPlanProject === project) { cancelPlanEdit(); return; }
+  if (_editingPlanProject) {
+    showToast('请先保存或取消当前项目的编辑', 'info');
+    return;
+  }
+  const data = loadData();
+  _planEditSnapshot = {};
+  data.tasks.filter(t => t.projectName === project).forEach(t => {
+    _planEditSnapshot[t.id] = { taskName: t.taskName, startDate: dOnly(t.startDate), plannedEndDate: dOnly(t.plannedEndDate) };
+  });
+  _editingPlanProject = project;
+  renderTasks();
+  showToast('已进入原始计划编辑：可直接修改任务名称、开始时间、计划完成时间，保存后将重算延期', 'info');
+}
+
+function cancelPlanEdit() {
+  _editingPlanProject = null;
+  _planEditSnapshot = {};
+  renderTasks();
+}
+
+// 保存项目原始计划：更新改动字段并对每个改动任务重算延期（含延期项次与完成时间）
+function savePlanEdit(project) {
+  const data = loadData();
+  let changed = 0;
+  let recalcCount = 0;
+
+  data.tasks.filter(t => t.projectName === project).forEach(task => {
+    const snap = _planEditSnapshot[task.id];
+    if (!snap) return;
+    const nameEl = document.getElementById('planName_' + task.id);
+    const startEl = document.getElementById('planStart_' + task.id);
+    const endEl = document.getElementById('planEnd_' + task.id);
+    if (!nameEl || !startEl || !endEl) return;
+
+    const newName = nameEl.value.trim();
+    const newStart = startEl.value;
+    const newEnd = endEl.value;
+
+    if (!newName) { showToast('任务名称不能为空，已跳过该行', 'error'); return; }
+    if (newEnd && newStart && newEnd < newStart) {
+      showToast(`「${newName}」计划完成时间早于开始时间，已跳过该行`, 'error');
+      return;
+    }
+
+    const nameChanged = newName !== snap.taskName;
+    const startChanged = newStart !== snap.startDate;
+    const endChanged = newEnd !== snap.plannedEndDate;
+    if (!nameChanged && !startChanged && !endChanged) return;
+
+    // 更新原始计划字段（开始/计划完成时间保持与单任务编辑一致的 YYYY-MM-DD 格式）
+    if (nameChanged) task.taskName = newName;
+    if (startChanged) task.startDate = newStart;
+    if (endChanged) task.plannedEndDate = newEnd;
+    changed++;
+
+    // 计划外任务改名/改开始时间 → 同步其关联的预期临时事项描述与日期
+    if (task.unplanned) ensureUnplannedExpectedItem(data, task);
+
+    // 重算延期：不新增记录，按新计划重新推导每条延期记录的 newEndDate（项次）与任务当前完成时间。
+    // 这样延期项次数不变、时间随原始计划更新；adjust 等既有记录仍按各自基线参与。
+    task.delayRecords = task.delayRecords || [];
+    syncCompletionFrozenRecords(task);
+    recalcTaskEndDate(task);
+    recalcCount++;
+  });
+
+  if (changed === 0) {
+    showToast('没有检测到改动', 'info');
+    _editingPlanProject = null;
+    _planEditSnapshot = {};
+    renderTasks();
+    return;
+  }
+
+  saveData(data);
+  _editingPlanProject = null;
+  _planEditSnapshot = {};
+  renderTasks();
+  showUndoToast(`已更新 ${changed} 项原始计划并重算 ${recalcCount} 项延期`);
+}
+
 function renderTasks() {
   const data = loadData();
 
@@ -2618,7 +2715,11 @@ function renderTasks() {
   for (const proj of projList) {
     const projTasks = groups[proj];
     const projTitle = projTasks[0].projectTitle || '';
-    html += `<div class="project-group" data-project="${escAttr(proj)}"><div class="project-group-title">${proj}${projTitle ? ' — ' + projTitle : ''}<span style="margin-left:10px;">${projectAttrSelectHtml(proj, data.projectAttrs)}</span><button class="btn-add-task" title="为该项目新建任务" onclick="addTaskToProject('${escAttr(proj)}')">＋</button></div><table>
+    const isEditing = _editingPlanProject === proj;
+    const planBtn = isEditing
+      ? `<button class="btn-plan-save" title="保存原始计划并重算延期" onclick="savePlanEdit('${escAttr(proj)}')">✓ 保存计划</button><button class="btn-plan-cancel" onclick="cancelPlanEdit()">取消</button>`
+      : `<button class="btn-edit-plan" title="批量编辑该项目所有任务的名称、开始时间、计划完成时间（保存后重算延期）" onclick="togglePlanEdit('${escAttr(proj)}')">✎ 编辑原始计划</button>`;
+    html += `<div class="project-group${isEditing ? ' plan-editing' : ''}" data-project="${escAttr(proj)}"><div class="project-group-title">${proj}${projTitle ? ' — ' + projTitle : ''}<span style="margin-left:10px;">${projectAttrSelectHtml(proj, data.projectAttrs)}</span>${planBtn}<button class="btn-add-task" title="为该项目新建任务" onclick="addTaskToProject('${escAttr(proj)}')">＋</button></div><table>
       <thead><tr><th>项目号</th><th>项目名称</th><th>任务名称</th><th>开始时间</th><th>计划完成时间</th><th>计划调整</th><th>当前完成时间</th><th>状态</th><th>延期</th><th>操作</th></tr></thead><tbody>`;
     projTasks.forEach(t => {
       const activeRecs = activeDelayRecords(t);
@@ -2628,12 +2729,21 @@ function renderTasks() {
       // 去空格，适配收窄后的延期列
       const delayLabel = delayCount > 0 ? delayCount + '次延期' : (statusCount > 0 ? statusCount + '次变更' : (pauseCount > 0 ? pauseCount + '次暂停' : ''));
       const hasDelay = t.currentEndDate !== (t.adjustedEndDate || t.plannedEndDate);
+      const nameCell = isEditing
+        ? `<td class="task-name-cell"><input type="text" class="plan-inline-input" id="planName_${t.id}" value="${escAttr(t.taskName)}" title="${escAttr(t.taskName)}"></td>`
+        : `<td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${t.unplanned ? '<span class="unplanned-tag" title="计划外任务：已生成对应的预期临时事项">计划外</span>' : ''}</td>`;
+      const startCell = isEditing
+        ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planStart_${t.id}" value="${dOnly(t.startDate)}"></td>`
+        : `<td class="date-cell" title="${formatDate(t.startDate)}">${formatDate(t.startDate)}</td>`;
+      const endCell = isEditing
+        ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planEnd_${t.id}" value="${dOnly(t.plannedEndDate)}"></td>`
+        : `<td class="date-cell" title="${formatDate(t.plannedEndDate)}">${formatDate(t.plannedEndDate)}</td>`;
       html += `<tr data-task-id="${t.id}">
         <td>${t.projectName}</td>
         <td class="project-name-cell" title="${t.projectTitle || ''}">${t.projectTitle || '-'}</td>
-        <td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${t.unplanned ? '<span class="unplanned-tag" title="计划外任务：已生成对应的预期临时事项">计划外</span>' : ''}</td>
-        <td class="date-cell" title="${formatDate(t.startDate)}">${formatDate(t.startDate)}</td>
-        <td class="date-cell" title="${formatDate(t.plannedEndDate)}">${formatDate(t.plannedEndDate)}</td>
+        ${nameCell}
+        ${startCell}
+        ${endCell}
         <td class="date-cell" style="${t.adjustedEndDate ? 'color:#f59e0b; font-weight:500;' : ''}" title="${t.adjustedEndDate ? formatDate(t.adjustedEndDate) : ''}">${t.adjustedEndDate ? formatDate(t.adjustedEndDate) : '-'}</td>
         <td class="date-cell" style="${hasDelay ? 'color:#dc3545; font-weight:500;' : ''}" title="${formatDate(t.currentEndDate)}">${formatDate(t.currentEndDate)}</td>
         <td><span class="status-badge status-${t.status === '未开始' ? 'not-started' : t.status === '进行中' ? 'in-progress' : t.status === '已完成' ? 'completed' : t.status === '暂停' ? 'paused' : 'delayed'}">${t.status}</span></td>
