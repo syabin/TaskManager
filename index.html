@@ -2718,7 +2718,7 @@ function renderTasks() {
     const isEditing = _editingPlanProject === proj;
     const planBtn = isEditing
       ? `<button class="btn-plan-save" title="保存原始计划并重算延期" onclick="savePlanEdit('${escAttr(proj)}')">✓</button><button class="btn-plan-cancel" title="取消编辑" onclick="cancelPlanEdit()">✕</button>`
-      : `<button class="btn-edit-plan" title="编辑原始计划：批量修改该项目所有任务的名称、开始时间、计划完成时间（保存后重算延期）" onclick="togglePlanEdit('${escAttr(proj)}')">✎</button>`;
+      : `<button class="btn-edit-plan" title="编辑原始计划：批量修改该项目所有任务的名称、开始时间、计划完成时间（保存后重算延期）" onclick="togglePlanEdit('${escAttr(proj)}')">✐</button>`;
     html += `<div class="project-group${isEditing ? ' plan-editing' : ''}" data-project="${escAttr(proj)}"><div class="project-group-title">${proj}${projTitle ? ' — ' + projTitle : ''}<span style="margin-left:10px;">${projectAttrSelectHtml(proj, data.projectAttrs)}</span>${planBtn}<button class="btn-add-task" title="为该项目新建任务" onclick="addTaskToProject('${escAttr(proj)}')">＋</button></div><table>
       <thead><tr><th>项目号</th><th>项目名称</th><th>任务名称</th><th>开始时间</th><th>计划完成时间</th><th>计划调整</th><th>当前完成时间</th><th>状态</th><th>延期</th><th>操作</th></tr></thead><tbody>`;
     projTasks.forEach(t => {
