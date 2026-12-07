@@ -254,10 +254,10 @@ tr:hover { background: var(--bg-light); }
 .project-group-title { font-size: 14px; font-weight: 600; color: var(--primary); position: sticky; top: 0; z-index: 2; background: var(--bg-white); padding: 8px 0 6px; border-bottom: 2px solid var(--bg-primary-light); }
 .btn-add-task { margin-left:10px; padding:2px 10px; font-size:14px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--primary); cursor:pointer; vertical-align:middle; }
 .btn-add-task:hover { background:var(--bg-primary-light); }
-.btn-edit-plan { margin-left:10px; padding:2px 10px; font-size:12px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--primary); cursor:pointer; vertical-align:middle; }
+.btn-edit-plan { margin-left:10px; padding:2px 10px; font-size:14px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--primary); cursor:pointer; vertical-align:middle; }
 .btn-edit-plan:hover { background:var(--bg-primary-light); }
-.btn-plan-save { margin-left:10px; padding:2px 10px; font-size:12px; line-height:1.4; border:1px solid var(--primary); border-radius:4px; background:var(--primary); color:#fff; cursor:pointer; vertical-align:middle; }
-.btn-plan-cancel { margin-left:6px; padding:2px 10px; font-size:12px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--text-secondary); cursor:pointer; vertical-align:middle; }
+.btn-plan-save { margin-left:10px; padding:2px 10px; font-size:14px; line-height:1.4; border:1px solid var(--primary); border-radius:4px; background:var(--primary); color:#fff; cursor:pointer; vertical-align:middle; }
+.btn-plan-cancel { margin-left:6px; padding:2px 10px; font-size:14px; line-height:1.4; border:1px solid var(--border); border-radius:4px; background:var(--bg-white); color:var(--text-secondary); cursor:pointer; vertical-align:middle; }
 /* 原始计划批量编辑：行内输入框 */
 .plan-inline-input { width:100%; max-width:100%; padding:3px 6px; font-size:13px; border:1px solid var(--primary); border-radius:4px; background:var(--bg-white); color:var(--text); box-sizing:border-box; }
 .plan-inline-input:focus { outline:2px solid var(--bg-primary-light); }
@@ -2717,8 +2717,8 @@ function renderTasks() {
     const projTitle = projTasks[0].projectTitle || '';
     const isEditing = _editingPlanProject === proj;
     const planBtn = isEditing
-      ? `<button class="btn-plan-save" title="保存原始计划并重算延期" onclick="savePlanEdit('${escAttr(proj)}')">✓ 保存计划</button><button class="btn-plan-cancel" onclick="cancelPlanEdit()">取消</button>`
-      : `<button class="btn-edit-plan" title="批量编辑该项目所有任务的名称、开始时间、计划完成时间（保存后重算延期）" onclick="togglePlanEdit('${escAttr(proj)}')">✎ 编辑原始计划</button>`;
+      ? `<button class="btn-plan-save" title="保存原始计划并重算延期" onclick="savePlanEdit('${escAttr(proj)}')">✓</button><button class="btn-plan-cancel" title="取消编辑" onclick="cancelPlanEdit()">✕</button>`
+      : `<button class="btn-edit-plan" title="编辑原始计划：批量修改该项目所有任务的名称、开始时间、计划完成时间（保存后重算延期）" onclick="togglePlanEdit('${escAttr(proj)}')">✎</button>`;
     html += `<div class="project-group${isEditing ? ' plan-editing' : ''}" data-project="${escAttr(proj)}"><div class="project-group-title">${proj}${projTitle ? ' — ' + projTitle : ''}<span style="margin-left:10px;">${projectAttrSelectHtml(proj, data.projectAttrs)}</span>${planBtn}<button class="btn-add-task" title="为该项目新建任务" onclick="addTaskToProject('${escAttr(proj)}')">＋</button></div><table>
       <thead><tr><th>项目号</th><th>项目名称</th><th>任务名称</th><th>开始时间</th><th>计划完成时间</th><th>计划调整</th><th>当前完成时间</th><th>状态</th><th>延期</th><th>操作</th></tr></thead><tbody>`;
     projTasks.forEach(t => {
