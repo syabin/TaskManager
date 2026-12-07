@@ -1388,6 +1388,43 @@ function hoursToWorkingDaysOffset(hours) {
   return Math.ceil(hours / 8);
 }
 
+// 把一段工时按「首日从事件时间算到20:00、其余工作日每天8h」分摊到后续日期。
+// 首日容量 = min(8, 20 - 事件开始小时)，纯日期（无时间）按 8h；
+// 首日之后的每天按工作日 8h，跳过周末/节假日，末日取余数。
+// 返回 [{ date:'YYYY-MM-DD', hours, total, part, parts }, ...]
+function spreadHoursIntoWorkdays(dateStr, hours) {
+  const total = Math.max(0, Number(hours) || 0);
+  if (!total) return [];
+  const raw = String(dateStr || '');
+  const day0 = dOnly(raw) || normalizeDate(raw);
+  if (!day0 || !/^\d{4}-\d{2}-\d{2}$/.test(day0)) return [{ date: day0, hours: total, total, part: 1, parts: 1 }];
+
+  // 首日容量：事件时间点 → 20:00，最多 8h；无时间信息则按满 8h
+  let cap = 8;
+  const tm = raw.match(/(?:T|\s)(\d{1,2}):(\d{2})/);
+  if (tm) {
+    const startH = parseInt(tm[1], 10) + parseInt(tm[2], 10) / 60;
+    cap = Math.max(0, Math.min(8, 20 - startH));
+  }
+
+  let remain = total;
+  let cur = day0;
+  let first = true;
+  const out = [];
+  // 防御：最多排 400 个工作日，避免异常数据导致死循环
+  for (let guard = 0; remain > 0.00001 && guard < 400; guard++) {
+    if (first || isWorkingDay(cur)) {
+      const give = Math.min(cap, remain);
+      if (give > 0) out.push({ date: cur, hours: give });
+      remain -= give;
+      cap = 8; // 首日之后每天满 8h
+    }
+    first = false;
+    cur = nextWorkingDay(cur);
+  }
+  return out.map((s, i) => Object.assign(s, { total, part: i + 1, parts: out.length }));
+}
+
 // Add working days to a date (skipping weekends and holidays)
 // Accepts YYYY-MM-DD or YYYY-MM-DDTHH:mm; only the date part is used.
 function addWorkingDays(dateStr, workDays) {
@@ -5343,13 +5380,20 @@ function collectDailyDelays(data, year, month) {
 
   data.tempItems.forEach(item => {
     const day = dOnly(item.date);
-    if (!day || day.indexOf(prefix) !== 0) return; // 预期事件（无日期）不入图
+    if (!day) return; // 预期事件（无日期）不入图
     const hours = item.durationUnit === 'd' ? (item.durationValue || 0) * 8 : (item.durationValue || 0);
-    const e = ensure(day);
-    e.count++;
-    e.hours += hours;
-    e.workdays += hoursToWorkingDaysOffset(hours);
-    e.items.push({ kind: 'temp', item, hours });
+    // 单条时长超过当日可容纳工时：首日算到 20:00，其余按工作日每天 8h 分摊到后续日期
+    const segs = hours > 0
+      ? spreadHoursIntoWorkdays(item.date, hours)
+      : [{ date: day, hours: 0, total: 0, part: 1, parts: 1 }];
+    segs.forEach(seg => {
+      if (seg.date.indexOf(prefix) !== 0) return; // 分摊可能跨月，按段所属月份入图
+      const e = ensure(seg.date);
+      e.count++;
+      e.hours += seg.hours;
+      e.workdays += hoursToWorkingDaysOffset(seg.hours);
+      e.items.push({ kind: 'temp', item, hours: seg.hours, seg });
+    });
   });
 
   // 计划调整：不产生时长，仅当日明细附注
@@ -5385,12 +5429,19 @@ function collectDailyDelays(data, year, month) {
   Object.keys(deliveryAgg).forEach(key => {
     const g = deliveryAgg[key];
     const day = dOnly(g.statDate);
-    if (!day || day.indexOf(prefix) !== 0) return;
-    const e = ensure(day);
-    e.count++;
-    e.hours += g.hours;
-    e.workdays += hoursToWorkingDaysOffset(g.hours);
-    e.deliveries.push({ key: g.key, desc: g.desc, hours: g.hours, date: g.statDate, tasks: g.tasks });
+    if (!day) return;
+    // 交付件处理时长同样按「首日到 20:00、其余工作日每天 8h」分摊
+    const segs = g.hours > 0
+      ? spreadHoursIntoWorkdays(g.statDate, g.hours)
+      : [{ date: day, hours: 0, total: 0, part: 1, parts: 1 }];
+    segs.forEach(seg => {
+      if (seg.date.indexOf(prefix) !== 0) return;
+      const e = ensure(seg.date);
+      e.count++;
+      e.hours += seg.hours;
+      e.workdays += hoursToWorkingDaysOffset(seg.hours);
+      e.deliveries.push({ key: g.key, desc: g.desc, hours: seg.hours, date: seg.date, originalDate: g.statDate, seg, tasks: g.tasks });
+    });
   });
   return days;
 }
@@ -5556,10 +5607,15 @@ function showHeatmapDayDetail(dayStr) {
     const item = e.item;
     const dur = item.durationUnit === 'd' ? `${item.durationValue || 0} 天` : `${item.durationValue || 0} 小时`;
     const scope = item.impactType === 'all' ? '所有未完成任务' : `${(item.affectedTaskIds || []).length} 个任务`;
+    const seg = e.seg || { part: 1, parts: 1, total: e.hours };
+    const timePart = seg.part === 1 ? (formatDate(item.date).slice(11) + ' · ') : '';
+    const spreadPart = seg.parts > 1
+      ? ` · 当日计入 ${hmHoursText(e.hours)} / 共 ${hmHoursText(seg.total)}（第 ${seg.part}/${seg.parts} 天）`
+      : '';
     return `<div class="report-item">
       <span class="report-item-tag" style="background:#fff3cd;color:#856404;">📝 临时事项</span>
       <span class="report-item-main">${escAttr(item.description)}</span>
-      <span class="report-item-meta">${formatDate(item.date).slice(11)} · 时长 ${escAttr(dur)} · 影响 ${escAttr(scope)}</span>
+      <span class="report-item-meta">${timePart}时长 ${escAttr(dur)}${spreadPart} · 影响 ${escAttr(scope)}</span>
     </div>`;
   }).join('');
   const extraNotes = [];
@@ -5573,10 +5629,15 @@ function showHeatmapDayDetail(dayStr) {
     const taskNames = e.tasks.map(t => `[${escAttr(t.projectName)}] ${escAttr(t.taskName)}`);
     const shown = taskNames.slice(0, 3).join('、');
     const more = taskNames.length > 3 ? ` 等 ${taskNames.length} 个任务` : '';
+    const seg = e.seg || { part: 1, parts: 1, total: e.hours };
+    const timePart = seg.part === 1 ? (formatDate(e.originalDate || e.date).slice(11) + ' · ') : '';
+    const hoursPart = seg.parts > 1
+      ? `当日计入 ${hmHoursText(e.hours)} / 共 ${hmHoursText(seg.total)}（第 ${seg.part}/${seg.parts} 天） · `
+      : `计入 ${hmHoursText(e.hours)} · `;
     return `<div class="report-item">
       <span class="report-item-tag" style="background:#dbeafe;color:#1d4ed8;">📦 交付件更新</span>
       <span class="report-item-main">${escAttr(e.desc)}</span>
-      <span class="report-item-meta">${formatDate(e.date).slice(11)} · 计入 ${e.hours}h · 导致 ${shown}${more}延期</span>
+      <span class="report-item-meta">${timePart}${hoursPart}导致 ${shown}${more}延期</span>
     </div>`;
   }).join('');
   // 汇总口径：临时事项 + 交付件更新（两者时长均已计入）
