@@ -849,8 +849,10 @@ function loadData() {
     data.tasks.forEach(t => {
       if (!t.pauseRecords) t.pauseRecords = [];
       if (!t.versions || !t.versions.length) {
-        t.versions = [{ version: 'R0', reason: '初始版本', trigger: 'initial', date: t.createdAt || t.startDate || new Date().toISOString(), createdAt: t.createdAt || new Date().toISOString() }];
+        t.versions = [{ version: 'R0', reason: '初始版本', trigger: 'initial', date: t.createdAt || t.startDate || new Date().toISOString(), createdAt: t.createdAt || new Date().toISOString(), unplanned: t.unplanned === true }];
       }
+      // 老版本记录没有版本级计划外标识：继承任务级标记，避免历史信息丢失
+      t.versions.forEach(v => { if (typeof v.unplanned !== 'boolean') v.unplanned = t.unplanned === true; });
       if (!t.currentVersion) t.currentVersion = 'R0';
     });
     return data;
@@ -2054,18 +2056,22 @@ function projectSuggestKeydown(e) {
 }
 
 // 计划外任务 → 生成 / 更新其对应的「预期临时事项」（status='planned'，实操后再填时长）
-function ensureUnplannedExpectedItem(data, task) {
+function ensureUnplannedExpectedItem(data, task, version) {
   // 描述格式：[计划外] 项目号 项目名称 任务名称（各段一律用空格分隔，项目名称为空时省略该段）
   const desc = `[计划外] ${task.projectName} ${task.projectTitle ? task.projectTitle + ' ' : ''}${task.taskName}`;
   const day = task.startDate ? dOnly(task.startDate) : dOnly(nowLocalDT());
-  // 按关联任务 id 定位（不依赖 unplanned 标记，否则取消勾选后再勾选会重复生成）
-  const exist = (data.tempItems || []).find(it => it.sourceTaskId === task.id);
+  const ver = version || task.currentVersion || 'R0';
+  // 按 任务+版本 定位，不同版本的计划外预期事项互不覆盖；
+  // 仅 R0 时回退匹配老数据里没有 version 字段的事项（不能回退到别的版本）
+  const exist = (data.tempItems || []).find(it => it.sourceTaskId === task.id && (it.version || 'R0') === ver)
+    || (ver === 'R0' ? (data.tempItems || []).find(it => it.sourceTaskId === task.id && !it.version) : null);
   if (exist) {
     exist.description = desc;
     exist.date = day;
     exist.affectedTaskIds = [task.id];
     exist.unplanned = true;         // 取消过计划外后再勾选，恢复标记
     exist.unplannedAdjusted = false; // 「计划已调整」状态作废
+    exist.version = ver;             // 归入当前版本
     return exist;
   }
   const item = {
@@ -2079,6 +2085,7 @@ function ensureUnplannedExpectedItem(data, task) {
     status: 'planned',        // 预期事件：实操后补时长
     unplanned: true,           // 计划外标记
     sourceTaskId: task.id,     // 关联的待办任务（点标签跳转用）
+    version: ver,              // 所属版本（版本级计划外标识）
     createdAt: new Date().toISOString()
   };
   (data.tempItems || (data.tempItems = [])).push(item);
@@ -2086,9 +2093,11 @@ function ensureUnplannedExpectedItem(data, task) {
 }
 
 // 取消「计划外」：保留临时事项记录，标签改为「计划已调整」（不丢数据）
-function clearUnplannedExpectedItem(data, task) {
+function clearUnplannedExpectedItem(data, task, version) {
+  const ver = version || task.currentVersion || 'R0';
   (data.tempItems || []).forEach(it => {
-    if (it.sourceTaskId === task.id) {
+    // 只摘当前版本的标记；老数据无 version 字段的视为当前版本
+    if (it.sourceTaskId === task.id && (!it.version || it.version === ver)) {
       it.unplanned = false;
       it.unplannedAdjusted = true;
     }
@@ -2192,29 +2201,32 @@ function repairLostUnplannedLinks() {
 
 // 从任务列表的「计划外」标签跳到对应的临时事项编辑窗口。
 // 若旧版本缺陷导致预期事项丢失，直接给出重建入口，逐个核对时不用再跑批量修复。
-function openUnplannedItemFromTask(taskId) {
+function openUnplannedItemFromTask(taskId, version) {
   const data = loadData();
-  const item = (data.tempItems || []).find(it => it.sourceTaskId === taskId);
-  if (item) { showTempForm(item.id); return; }
   const task = data.tasks.find(t => t.id === taskId);
+  const ver = version || (task && task.currentVersion) || 'R0';
+  // 优先找该版本的预期事项；仅 R0 时回退匹配老数据里没有 version 字段的事项
+  const item = (data.tempItems || []).find(it => it.sourceTaskId === taskId && (it.version || 'R0') === ver)
+    || (ver === 'R0' ? (data.tempItems || []).find(it => it.sourceTaskId === taskId && !it.version) : null);
+  if (item) { showTempForm(item.id); return; }
   const html = `
-    <div class="modal-header"><h3>未找到关联的临时事项</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-header"><h3>未找到关联的临时事项${version ? '（' + escAttr(version) + '）' : ''}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div style="font-size:13px; line-height:1.9;">
       <p>任务「${escAttr(task ? task.taskName : '')}」标了「计划外」，但没有找到对应的临时事项。</p>
       <p style="color:var(--text-muted);">这通常是旧版本缺陷导致关联丢失。可立即重建一条预期事项（时长留空，之后打开补填即可）。</p>
     </div>
     <div style="text-align:right; margin-top:16px;">
       <button class="btn btn-outline" onclick="closeModal()" style="margin-right:8px;">取消</button>
-      <button class="btn btn-primary" onclick="rebuildUnplannedItemFromTask('${taskId}')">重建并打开</button>
+      <button class="btn btn-primary" onclick="rebuildUnplannedItemFromTask('${taskId}','${escAttr(ver)}')">重建并打开</button>
     </div>`;
   openModal(html);
 }
 
-function rebuildUnplannedItemFromTask(taskId) {
+function rebuildUnplannedItemFromTask(taskId, version) {
   const data = loadData();
   const task = data.tasks.find(t => t.id === taskId);
   if (!task) { showToast('任务不存在', 'error'); return; }
-  const item = ensureUnplannedExpectedItem(data, task);
+  const item = ensureUnplannedExpectedItem(data, task, version);
   saveData(data);
   closeModal();
   showToast('已重建预期临时事项，请补填实操时长');
@@ -2304,6 +2316,12 @@ function saveTask(taskId, projectName) {
       task.status = status;
       // 计划外：勾选即生成/更新对应的预期临时事项；取消勾选只摘标记、保留记录
       task.unplanned = isUnplanned;
+      // 版本级计划外标识：任务级标记是当前版本的镜像，同步写回当前版本记录
+      const curVersionRec = (task.versions || []).find(v => v.version === task.currentVersion);
+      if (curVersionRec) {
+        curVersionRec.unplanned = isUnplanned;
+        curVersionRec.unplannedAdjusted = !isUnplanned;
+      }
       if (isUnplanned) ensureUnplannedExpectedItem(data, task);
       else clearUnplannedExpectedItem(data, task);
       if (status !== prevStatus) {
@@ -2846,11 +2864,43 @@ function nextVersionLabel(task) {
   return 'R' + (max + 1);
 }
 
+// 临时事项指定了已完成任务 → 自动开一个新版本承接本次延期。
+// 这样延期记录按版本分组时归属清晰，也不会写进已完成后的冻结区。
+function autoNewVersionForTask(data, task, date, reason) {
+  if (!task || task.status !== '已完成') return '';
+  const verNo = nextVersionLabel(task);
+  const verDate = date || nowLocalDT();
+  const endBase = task.currentEndDate || task.plannedEndDate;
+  const label = reason ? ('延期触发：' + reason) : '延期触发自动开版';
+  task.versions = task.versions || [];
+  const cur = task.versions[task.versions.length - 1];
+  if (cur) cur.closedAt = verDate;
+  task.versions.push({
+    version: verNo, reason: label, trigger: 'delay', date: verDate,
+    plannedEndDate: endBase, unplanned: task.unplanned === true, createdAt: nowLocalDT()
+  });
+  task.currentVersion = verNo;
+  task.plannedEndDate = endBase;
+  // 撤销完成、解冻此前的记录，让本次延期能正常计入
+  task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
+  delete task.completedAt;
+  task.status = '进行中';
+  task.delayRecords.push({
+    id: genId(), type: 'version', version: verNo, trigger: 'delay', date: verDate,
+    adjustToDate: endBase, reason: label, versionReason: label,
+    newEndDate: '', createdAt: nowLocalDT()
+  });
+  syncCompletionFrozenRecords(task);
+  return verNo;
+}
+
 function showVersionForm(taskId) {
   const data = loadData();
   const task = data.tasks.find(t => t.id === taskId);
   if (!task) return;
   const nextVer = nextVersionLabel(task);
+  const curVerRec = (task.versions || []).find(v => v.version === task.currentVersion);
+  const defaultUnplanned = !!(curVerRec && curVerRec.unplanned);
   const triggerOpts = [
     ['delivery', '交付件更新导致'],
     ['newreq', '新需求更新'],
@@ -2872,6 +2922,12 @@ function showVersionForm(taskId) {
         <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEnd" value="${dOnly(task.currentEndDate || task.plannedEndDate)}"></div>
       </div>
       <div class="form-group"><label>版本说明</label><textarea id="mVerNote" rows="2" placeholder="如：客户要求重算 BOM、新增 900L 搅拌机需求等"></textarea></div>
+      <div class="form-group"><label>版本标识</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; font-weight:400; color:var(--text);">
+          <input type="checkbox" id="mVerUnplanned" ${defaultUnplanned ? 'checked' : ''} style="cursor:pointer;">
+          该版本为计划外（自动生成对应预期事项）
+        </label>
+      </div>
       ${task.status === '已完成' ? '<p style="font-size:12px;color:#856404;background:#fff9e6;border:1px solid #ffe08a;border-radius:6px;padding:8px 10px;">该任务已完成。开新版本会自动撤销完成状态、解冻此前的延期记录，任务恢复为「进行中」。</p>' : ''}
     </div>
     <div class="modal-footer">
@@ -2890,6 +2946,8 @@ function saveTaskVersion(taskId) {
   const trigger = document.getElementById('mVerTrigger').value;
   const newEnd = document.getElementById('mVerEnd').value;
   const note = (document.getElementById('mVerNote').value || '').trim();
+  const verUnplannedEl = document.getElementById('mVerUnplanned');
+  const verUnplanned = !!(verUnplannedEl && verUnplannedEl.checked);
   if (!verNo) { showToast('请填写版本号', 'error'); return; }
   if ((task.versions || []).some(v => v.version.toLowerCase() === verNo.toLowerCase())) { showToast('该版本号已存在', 'error'); return; }
   if (!newEnd) { showToast('请填写该版计划完成时间', 'error'); return; }
@@ -2899,10 +2957,11 @@ function saveTaskVersion(taskId) {
   const cur = task.versions[task.versions.length - 1];
   if (cur) cur.closedAt = verDate;
   // 追加新版本
-  const verRec = { version: verNo, reason: note || trigger, trigger, date: verDate, plannedEndDate: newEnd, createdAt: nowLocalDT() };
+  const verRec = { version: verNo, reason: note || trigger, trigger, date: verDate, plannedEndDate: newEnd, unplanned: verUnplanned, createdAt: nowLocalDT() };
   task.versions.push(verRec);
   task.currentVersion = verNo;
   task.plannedEndDate = newEnd;
+  task.unplanned = verUnplanned;
 
   // 已完成任务开新版本：撤销完成、解冻记录
   if (task.status === '已完成') {
@@ -2925,6 +2984,8 @@ function saveTaskVersion(taskId) {
     createdAt: nowLocalDT()
   });
 
+  // 该版本标为计划外 → 为它单独生成预期事项（与旧版本各自独立）
+  if (verUnplanned) ensureUnplannedExpectedItem(data, task, verNo);
   syncCompletionFrozenRecords(task);
   recalcTaskEndDate(task);
   saveData(data);
@@ -2947,6 +3008,12 @@ function editTaskVersion(taskId, version) {
         <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEditEnd" value="${dOnly(v.plannedEndDate || task.plannedEndDate)}"></div>
       </div>
       <div class="form-group"><label>版本说明</label><textarea id="mVerEditNote" rows="2">${escAttr(v.reason || '')}</textarea></div>
+      <div class="form-group"><label>版本标识</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; font-weight:400; color:var(--text);">
+          <input type="checkbox" id="mVerEditUnplanned" ${v.unplanned ? 'checked' : ''} style="cursor:pointer;">
+          该版本为计划外
+        </label>
+      </div>
     </div>
     <div class="modal-footer">
       ${version !== 'R0' ? `<button class="btn btn-danger" onclick="deleteTaskVersion('${taskId}','${version}')" style="margin-right:auto;">删除此版本</button>` : ''}
@@ -2965,6 +3032,17 @@ function saveTaskVersionEdit(taskId, version) {
   v.date = document.getElementById('mVerEditDate').value || v.date;
   v.plannedEndDate = document.getElementById('mVerEditEnd').value || v.plannedEndDate;
   v.reason = (document.getElementById('mVerEditNote').value || '').trim();
+  const verUnplannedEditEl = document.getElementById('mVerEditUnplanned');
+  if (verUnplannedEditEl) {
+    v.unplanned = !!verUnplannedEditEl.checked;
+    v.unplannedAdjusted = !v.unplanned;
+    // 当前版本的计划外标记同时反映到任务级，并同步其预期事项
+    if (v.version === task.currentVersion) {
+      task.unplanned = v.unplanned;
+      if (v.unplanned) ensureUnplannedExpectedItem(data, task, v.version);
+      else clearUnplannedExpectedItem(data, task, v.version);
+    }
+  }
   // 同步版本切换记录的说明/基线
   (task.delayRecords || []).forEach(r => {
     if (r.type === 'version' && r.version === version) {
@@ -2996,6 +3074,7 @@ function deleteTaskVersion(taskId, version) {
   // 回退当前版本到最后一个版本
   const last = task.versions[task.versions.length - 1];
   task.currentVersion = last ? last.version : 'R0';
+  task.unplanned = !!(last && last.unplanned);
   task.plannedEndDate = last && last.plannedEndDate ? last.plannedEndDate : task.plannedEndDate;
   recalcTaskEndDate(task);
   saveData(data);
@@ -3011,7 +3090,7 @@ function showTaskVersions(taskId) {
   const vers = task.versions || [];
   const rows = vers.map((v, i) => `
     <div class="version-node">
-      <div class="version-node-title">${escAttr(v.version)} ${v.version === task.currentVersion ? '（当前）' : ''} · ${escAttr(v.reason || v.trigger || '')}</div>
+      <div class="version-node-title">${escAttr(v.version)} ${v.version === task.currentVersion ? '（当前）' : ''} · ${escAttr(v.reason || v.trigger || '')}${v.unplanned ? `<span class="unplanned-tag clickable" title="点击打开该版本的预期临时事项" onclick="openUnplannedItemFromTask('${taskId}','${escAttr(v.version)}')">计划外</span>` : (v.unplannedAdjusted ? '<span class="unplanned-tag adjusted">计划已调整</span>' : '')}</div>
       <div class="version-node-meta">版本日期 ${formatDate(v.date)} · 计划完成 ${formatDate(v.plannedEndDate)}${v.closedAt ? ' · 封存 ' + formatDate(v.closedAt) : ''}</div>
       <div style="margin-top:6px;"><button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}','${escAttr(v.version)}')">编辑</button></div>
     </div>`).join('');
@@ -3189,7 +3268,8 @@ function renderTaskPickerHtml(tasks, opts) {
   const cbClass = opts.cbClass;
   const selected = opts.selectedIds || [];
   const pid = opts.id;
-  const noTaskHint = '<p style="color:var(--text-muted); font-size:13px; padding:8px;">暂无未完成任务</p>';
+  const allowDone = !!opts.allowDone;
+  const noTaskHint = '<p style="color:var(--text-muted); font-size:13px; padding:8px;">暂无可选任务</p>';
   if (!tasks || tasks.length === 0) return noTaskHint;
 
   // 项目下拉选项：按项目号去重，带上项目名称
@@ -3200,14 +3280,18 @@ function renderTaskPickerHtml(tasks, opts) {
   ).join('');
 
   const rows = tasks.map(t => {
-    const disabled = !isDelayAffectable(t);
+    const done = t.status === '已完成';
+    // allowDone 只放开「已完成」；暂停/未开始仍不参与顺延
+    const disabled = done ? !allowDone : !isDelayAffectable(t);
     // 暂停/未开始的任务永不预置 checked：保存时按 :checked 收集，disabled+checked 也会被收进去
     const checked = !disabled && selected.indexOf(t.id) >= 0;
-    const note = disabled ? (t.status === '暂停' ? '已暂停，期间不计延期' : '未开始，暂不计延期') : '';
-    const title = disabled ? (t.status === '暂停' ? '暂停期间不计延期' : '未开始的任务不参与顺延') : '';
+    const note = disabled ? (t.status === '暂停' ? '已暂停，期间不计延期' : '未开始，暂不计延期')
+      : (allowDone && done ? '已完成，选中后自动开新版本' : '');
+    const title = disabled ? (t.status === '暂停' ? '暂停期间不计延期' : '未开始的任务不参与顺延')
+      : (allowDone && done ? '选中该已完成任务后，保存时会自动新增一个版本承接本次延期' : '');
     const titleHtml = t.projectTitle ? `<span class="tp-project">${escAttr(t.projectTitle)}</span> ` : '';
     const searchText = [t.projectName, t.projectTitle, t.taskName, note].filter(Boolean).join(' ');
-    return `<label${disabled ? ` style="opacity:.55;" title="${escAttr(title)}"` : ''} data-pn="${escAttr(t.projectName || '')}" data-search="${escAttr(searchText.toLowerCase())}">` +
+    return `<label${disabled ? ` style="opacity:.55;" title="${escAttr(title)}"` : (title ? ` title="${escAttr(title)}"` : '')} data-pn="${escAttr(t.projectName || '')}" data-search="${escAttr(searchText.toLowerCase())}">` +
       `<input type="checkbox" value="${escAttr(t.id)}" class="${cbClass}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}>` +
       `[${escAttr(t.projectName || '')}] ${titleHtml}${escAttr(t.taskName || '')}${note ? `（${escAttr(note)}）` : ''}</label>`;
   }).join('');
@@ -3491,20 +3575,23 @@ function showTempForm(tempId, forcePlanned) {
   const isExpected = !!forcePlanned || !!(item && item.status === 'planned');
   _tempFormIsEdit = !!item;
   const title = item ? (isExpected ? '编辑预期事件' : '编辑临时事项') : (isExpected ? '新建预期事件' : '新建临时事项');
-  // 勾选列表 = 未完成任务 ∪ 本事项已关联的任务。
+  // 勾选列表 = 未完成任务 ∪ 本事项已关联的任务；「含已完成任务」开启时列出全部任务。
   // 关键：计划外任务点完成后再补填实操数据时，任务已是「已完成」，若只列未完成，
   // 该任务无法被勾选 → 保存后 affectedTaskIds 被清空、关联永久丢失，统计/延期里就看不到这条。
   const linkedIds = new Set([
     ...(item && item.affectedTaskIds ? item.affectedTaskIds : []),
     ...(item && item.sourceTaskId ? [item.sourceTaskId] : [])
   ]);
-  const linkedTasks = data.tasks.filter(t => linkedIds.has(t.id));
-  const incompleteTasks = data.tasks.filter(t => t.status !== '已完成' || linkedIds.has(t.id));
+  let includeDone = false;
+  try { includeDone = localStorage.getItem('tempIncludeDoneTasks') === '1'; } catch (e) {}
+  const pickerTasks = includeDone ? data.tasks.slice()
+    : data.tasks.filter(t => t.status !== '已完成' || linkedIds.has(t.id));
 
-  const taskCheckboxes = renderTaskPickerHtml(incompleteTasks, {
+  const taskCheckboxes = renderTaskPickerHtml(pickerTasks, {
     cbClass: 'temp-task-cb',
     selectedIds: item && item.affectedTaskIds ? item.affectedTaskIds : [],
-    id: 'temp'
+    id: 'temp',
+    allowDone: includeDone
   });
 
   // Reset pending files; for edit, pre-populate with existing attachments (as metadata, not actual File objects)
@@ -3585,8 +3672,14 @@ function showTempForm(tempId, forcePlanned) {
     </div>
     <div class="form-row" id="mTempTaskSelectRow" style="display:${item && item.impactType === 'specific' ? 'flex' : 'none'};">
       <div class="form-group" style="min-width:100%;">
-        <label>选择受影响的任务（未完成任务）</label>
-        ${taskCheckboxes}
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+          <label id="mTempTaskSelectLabel">选择受影响的任务（${includeDone ? '含已完成' : '未完成任务'}）</label>
+          <label style="display:flex; align-items:center; gap:5px; font-size:12px; font-weight:400; color:var(--text-secondary); cursor:pointer; white-space:nowrap;" title="勾选后任务列表包含已完成任务；选中已完成任务保存时会自动新增一个版本来承接延期">
+            <input type="checkbox" id="mTempIncludeDone" ${includeDone ? 'checked' : ''} onchange="toggleTempIncludeDone()" style="cursor:pointer;">
+            含已完成任务（选中后自动开新版本）
+          </label>
+        </div>
+        <div id="mTempTaskPickerWrap">${taskCheckboxes}</div>
       </div>
     </div>
     ${uploadSection}
@@ -3965,6 +4058,25 @@ function toggleTempTaskSelect() {
   document.getElementById('mTempTaskSelectRow').style.display = type === 'specific' ? 'flex' : 'none';
 }
 
+// 「含已完成任务」开关：重绘任务列表并记住偏好（对所有临时事项生效）
+function toggleTempIncludeDone() {
+  const cb = document.getElementById('mTempIncludeDone');
+  const includeDone = !!(cb && cb.checked);
+  try { localStorage.setItem('tempIncludeDoneTasks', includeDone ? '1' : '0'); } catch (e) {}
+  const wrap = document.getElementById('mTempTaskPickerWrap');
+  if (!wrap) return;
+  // 保留当前已勾选的（含刚勾上的已完成任务）；关掉开关时也继续显示它们，避免误操作丢选择
+  const selected = [...document.querySelectorAll('.temp-task-cb:checked')].map(x => x.value);
+  const data = loadData();
+  const tasks = includeDone ? data.tasks.slice()
+    : data.tasks.filter(t => t.status !== '已完成' || selected.indexOf(t.id) >= 0);
+  wrap.innerHTML = renderTaskPickerHtml(tasks, {
+    cbClass: 'temp-task-cb', selectedIds: selected, id: 'temp', allowDone: includeDone
+  });
+  const label = document.getElementById('mTempTaskSelectLabel');
+  if (label) label.textContent = '选择受影响的任务（' + (includeDone ? '含已完成' : '未完成任务') + '）';
+}
+
 // 预期事件模式切换：按钮文案随类型变化
 function toggleTempPlannedMode() {
   var sel = document.getElementById('mTempStatus');
@@ -4192,15 +4304,19 @@ try {
       // 完成时间之后的记录会被冻结（不显示、不计入），撤销完成/改回进行中时自动解冻补回——
       // 否则用户在完成弹窗补填后改回进行中，这条延期记录就永久丢失了。
       const sourceTaskId = oldItem.sourceTaskId;
-      const canWriteDelay = (task) => !!task && (isDelayAffectable(task) || (sourceTaskId && task.id === sourceTaskId));
       if (status === 'done') affectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
-        if (canWriteDelay(task)) {
+        if (!task) return;
+        // 已完成任务被指定 → 自动开新版本承接本次延期，记录归入新版本
+        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description);
+        const canWriteDelay = isDelayAffectable(task) || (sourceTaskId && task.id === sourceTaskId);
+        if (canWriteDelay) {
           let existingRecord = task.delayRecords.find(r => r.causedByTempItemId === tempId);
           if (existingRecord) {
             existingRecord.delayHours = delayHours;
             existingRecord.date = date;
             existingRecord.reason = description;
+            existingRecord.version = task.currentVersion;
           } else {
             task.delayRecords.push({
               id: genId(),
@@ -4209,6 +4325,7 @@ try {
               newEndDate: '',
               causedByTempItemId: tempId,
               reason: description,
+              version: task.currentVersion,
               createdAt: oldItem.createdAt || new Date().toISOString()
             });
           }
@@ -4261,7 +4378,10 @@ try {
     if (status === 'done') {
       affectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
-        if (task && isDelayAffectable(task)) {
+        if (!task) return;
+        // 已完成任务被指定 → 自动开新版本承接本次延期，记录归入新版本
+        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description);
+        if (isDelayAffectable(task)) {
           task.delayRecords.push({
             id: genId(),
             date,
@@ -4269,6 +4389,7 @@ try {
             newEndDate: '',
             causedByTempItemId: newId,
             reason: description,
+            version: task.currentVersion,
             createdAt: nowIso
           });
           recalcTaskEndDate(task);
