@@ -2206,9 +2206,13 @@ function openUnplannedItemFromTask(taskId, version) {
   const task = data.tasks.find(t => t.id === taskId);
   const ver = version || (task && task.currentVersion) || 'R0';
   // 优先找该版本的预期事项；仅 R0 时回退匹配老数据里没有 version 字段的事项
-  const item = (data.tempItems || []).find(it => it.sourceTaskId === taskId && (it.version || 'R0') === ver)
-    || (ver === 'R0' ? (data.tempItems || []).find(it => it.sourceTaskId === taskId && !it.version) : null);
-  if (item) { showTempForm(item.id); return; }
+  const match = list => (list || []).find(it => it.sourceTaskId === taskId && (it.version || 'R0') === ver)
+    || (ver === 'R0' ? (list || []).find(it => it.sourceTaskId === taskId && !it.version) : null);
+  const tempItem = match(data.tempItems);
+  if (tempItem) { showTempForm(tempItem.id); return; }
+  // 交付件事项也可能被自动升版标记为计划外，用交付件表单打开
+  const deliveryItem = match(data.deliveryItems);
+  if (deliveryItem) { showDeliveryForm(deliveryItem.id); return; }
   const html = `
     <div class="modal-header"><h3>未找到关联的临时事项${version ? '（' + escAttr(version) + '）' : ''}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div style="font-size:13px; line-height:1.9;">
@@ -2236,7 +2240,8 @@ function rebuildUnplannedItemFromTask(taskId, version) {
 // 从临时事项的「计划外」标签跳到对应的待办任务
 function jumpToTaskFromTemp(itemId) {
   const data = loadData();
-  const item = data.tempItems.find(t => t.id === itemId);
+  // 交付件事项被自动升版标记计划外后，也可能带「计划外」标签，同样要能跳回任务
+  const item = data.tempItems.find(t => t.id === itemId) || data.deliveryItems.find(t => t.id === itemId);
   if (!item) return;
   const tid = item.sourceTaskId || (item.affectedTaskIds || [])[0];
   if (!tid) { showToast('该临时事项未关联待办任务'); return; }
@@ -4090,6 +4095,27 @@ function toggleTempIncludeDone() {
   if (label) label.textContent = '选择受影响的任务（' + (includeDone ? '含已完成' : '未完成任务') + '）';
 }
 
+// 交付件「含已完成任务」开关：两个影响范围同时重绘，偏好与临时事项共用
+function toggleDeliveryIncludeDone() {
+  const cb = document.getElementById('mDeliveryIncludeDone');
+  const includeDone = !!(cb && cb.checked);
+  try { localStorage.setItem('tempIncludeDoneTasks', includeDone ? '1' : '0'); } catch (e) {}
+  const data = loadData();
+  [['Block', 'delivery-block-task-cb', 'deliveryBlock', '被交付件阻塞的任务'],
+   ['Process', 'delivery-process-task-cb', 'deliveryProcess', '因处理而被占用的任务']].forEach(cfg => {
+    const wrap = document.getElementById('mDelivery' + cfg[0] + 'PickerWrap');
+    if (!wrap) return;
+    const selected = [...document.querySelectorAll('.' + cfg[1] + ':checked')].map(x => x.value);
+    const tasks = includeDone ? data.tasks.slice()
+      : data.tasks.filter(t => t.status !== '已完成' || selected.indexOf(t.id) >= 0);
+    wrap.innerHTML = renderTaskPickerHtml(tasks, {
+      cbClass: cfg[1], selectedIds: selected, id: cfg[2], allowDone: includeDone
+    });
+    const label = document.getElementById('mDelivery' + cfg[0] + 'TaskLabel');
+    if (label) label.textContent = cfg[3] + '（' + (includeDone ? '含已完成' : '未完成任务') + '）';
+  });
+}
+
 // 预期事件模式切换：按钮文案随类型变化
 function toggleTempPlannedMode() {
   var sel = document.getElementById('mTempStatus');
@@ -4890,17 +4916,27 @@ function showDeliveryForm(deliveryId, forcePlanned) {
   const isExpected = !!forcePlanned || !!(item && item.status === 'planned');
   _deliveryFormIsEdit = !!item;
   const title = item ? (isExpected ? '编辑预期交付件' : '编辑交付件更新') : (isExpected ? '新建预期交付件' : '新建交付件更新');
-  const incompleteTasks = data.tasks.filter(t => t.status !== '已完成');
+  // 与临时事项一致：可勾选「含已完成任务」，两个影响范围共用同一开关与偏好
+  const linkedIds = new Set([
+    ...(item && item.blockAffectedTaskIds ? item.blockAffectedTaskIds : []),
+    ...(item && item.processAffectedTaskIds ? item.processAffectedTaskIds : [])
+  ]);
+  let includeDone = false;
+  try { includeDone = localStorage.getItem('tempIncludeDoneTasks') === '1'; } catch (e) {}
+  const pickerTasks = includeDone ? data.tasks.slice()
+    : data.tasks.filter(t => t.status !== '已完成' || linkedIds.has(t.id));
 
-  const blockCheckboxes = renderTaskPickerHtml(incompleteTasks, {
+  const blockCheckboxes = renderTaskPickerHtml(pickerTasks, {
     cbClass: 'delivery-block-task-cb',
     selectedIds: item && item.blockAffectedTaskIds ? item.blockAffectedTaskIds : [],
-    id: 'deliveryBlock'
+    id: 'deliveryBlock',
+    allowDone: includeDone
   });
-  const processCheckboxes = renderTaskPickerHtml(incompleteTasks, {
+  const processCheckboxes = renderTaskPickerHtml(pickerTasks, {
     cbClass: 'delivery-process-task-cb',
     selectedIds: item && item.processAffectedTaskIds ? item.processAffectedTaskIds : [],
-    id: 'deliveryProcess'
+    id: 'deliveryProcess',
+    allowDone: includeDone
   });
 
   _pendingFiles = [];
@@ -4972,6 +5008,13 @@ function showDeliveryForm(deliveryId, forcePlanned) {
         <textarea id="mDeliveryDesc" rows="2" placeholder="交付件更新内容">${item ? item.description : ''}</textarea>
       </div>
     </div>
+    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:12px 0 4px;">
+      <span style="font-size:13px; font-weight:600; color:var(--text-primary);">影响任务范围</span>
+      <label style="display:flex; align-items:center; gap:5px; font-size:12px; font-weight:400; color:var(--text-secondary); cursor:pointer;" title="勾选后两个影响范围都可指定已完成任务；保存时已完成任务会自动开新版本">
+        <input type="checkbox" id="mDeliveryIncludeDone" ${includeDone ? 'checked' : ''} onchange="toggleDeliveryIncludeDone()" style="cursor:pointer;">
+        含已完成任务（选中后自动开新版本）
+      </label>
+    </div>
     <div style="margin:12px 0 8px; font-size:13px; font-weight:600; color:var(--text-primary);">影响一：交付件本身阻塞</div>
     <div class="form-row">
       <div class="form-group">
@@ -4984,8 +5027,8 @@ function showDeliveryForm(deliveryId, forcePlanned) {
     </div>
     <div class="form-row" id="mDeliveryBlockTaskSelectRow" style="display:${item && item.blockImpactType === 'specific' ? 'flex' : 'none'};">
       <div class="form-group" style="min-width:100%;">
-        <label>被交付件阻塞的任务</label>
-        ${blockCheckboxes}
+        <label id="mDeliveryBlockTaskLabel">被交付件阻塞的任务（${includeDone ? '含已完成' : '未完成任务'}）</label>
+        <div id="mDeliveryBlockPickerWrap">${blockCheckboxes}</div>
       </div>
     </div>
     <div style="margin:16px 0 8px; font-size:13px; font-weight:600; color:var(--text-primary);">影响二：处理交付件占用工时</div>
@@ -5000,8 +5043,8 @@ function showDeliveryForm(deliveryId, forcePlanned) {
     </div>
     <div class="form-row" id="mDeliveryProcessTaskSelectRow" style="display:${item && item.processImpactType === 'specific' ? 'flex' : 'none'};">
       <div class="form-group" style="min-width:100%;">
-        <label>因处理而被占用的任务</label>
-        ${processCheckboxes}
+        <label id="mDeliveryProcessTaskLabel">因处理而被占用的任务（${includeDone ? '含已完成' : '未完成任务'}）</label>
+        <div id="mDeliveryProcessPickerWrap">${processCheckboxes}</div>
       </div>
     </div>
     ${uploadSection}
@@ -5091,8 +5134,13 @@ try {
 
   const allAffectedTaskIds = Array.from(new Set([...blockAffectedTaskIds, ...processAffectedTaskIds]));
 
-  function applyDeliveryRecordsToTask(task, itemId, createdAt) {
-    // 不参与延期的任务（未开始 / 暂停 / 已完成）：不动其记录，完成时间保持冻结
+  function applyDeliveryRecordsToTask(task, itemId, createdAt, item) {
+    // 与临时事项一致：已完成任务被指定 → 自动开新版本（标为计划外）承接延期
+    if (task.status === '已完成') {
+      const recDate = blockAffectedTaskIds.includes(task.id) ? deliveryDate : processStartDate;
+      autoNewVersionForTask(data, task, recDate || deliveryDate, description, item);
+    }
+    // 不参与延期的任务（未开始 / 暂停）：不动其记录
     if (!isDelayAffectable(task)) return;
     // Remove old records from this delivery item for this task
     task.delayRecords = task.delayRecords.filter(r => r.causedByDeliveryItemId !== itemId);
@@ -5108,6 +5156,7 @@ try {
         reason: description,
         type: 'delivery',
         effectType: 'block',
+        version: task.currentVersion,
         createdAt: createdAt
       });
     }
@@ -5124,6 +5173,7 @@ try {
         reason: description,
         type: 'delivery',
         effectType: 'process',
+        version: task.currentVersion,
         createdAt: createdAt
       });
     }
@@ -5152,7 +5202,7 @@ try {
         const tasksToRecalc = Array.from(new Set([...previouslyAffected, ...allAffectedTaskIds]));
         tasksToRecalc.forEach(tid => {
           const task = data.tasks.find(t => t.id === tid);
-          if (task) applyDeliveryRecordsToTask(task, deliveryId, oldItem.createdAt || new Date().toISOString());
+          if (task) applyDeliveryRecordsToTask(task, deliveryId, oldItem.createdAt || new Date().toISOString(), oldItem);
         });
       }
 
@@ -5211,7 +5261,7 @@ try {
     if (status === 'done') {
       allAffectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
-        if (task) applyDeliveryRecordsToTask(task, newId, nowIso);
+        if (task) applyDeliveryRecordsToTask(task, newId, nowIso, newItem);
       });
     }
   }
