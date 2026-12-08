@@ -2334,6 +2334,15 @@ function clearUnplannedExpectedItem(data, task, version) {
   });
 }
 
+// 判断一条延期记录是否由某条临时事项产生：
+// 既可能直接挂在事件本身，也可能挂在事件为某个已完成任务生成的那条计划外事项上。
+function recordCausedByTempEvent(data, record, eventId) {
+  if (!record || !eventId || !record.causedByTempItemId) return false;
+  if (record.causedByTempItemId === eventId) return true;
+  const it = (data.tempItems || []).find(x => x.id === record.causedByTempItemId);
+  return !!(it && it.generatedByTempItemId === eventId);
+}
+
 // ====== 历史计划外数据修复 ======
 // 旧版本缺陷：计划外任务完成后再编辑其临时事项时，来源任务不在可勾选列表里，
 // 保存后 affectedTaskIds 被清空、延期记录也不会写入，统计里就看不到这条。
@@ -3102,8 +3111,8 @@ function nextVersionLabel(task) {
 // 临时事项/交付件指定了已完成任务 → 自动开一个新版本承接本次延期。
 // 新版本的计划完成时间 = 对应计划外事项的「预计处理时间 + 处理时长」按工作日分摊算出，
 // 不再沿用任务旧的当前完成时间。
-// item：可被「认领」的那条临时事项（变成该任务的计划外记录，避免重复生成）；
-// template：当不能认领时，用它复制本次延期的实操数据（时长/日期/状态）生成普通临时事项。
+// item：触发本次延期的临时事项（只作为模板来源，不再被「认领」成计划外事项）；
+// template：交付件场景传入的实操数据（时长/日期/状态），用于生成计划外事项。
 function autoNewVersionForTask(data, task, eventDate, durationHours, reason, item, eventStatus, template) {
   if (!task || task.status !== '已完成') return '';
   const verNo = nextVersionLabel(task);
@@ -3121,26 +3130,15 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
   task.currentVersion = verNo;
   task.plannedEndDate = endBase;
   task.unplanned = true;
-  // 对应的计划外临时事项：优先把触发本次延期的那条临时事项归到新版本，避免重复生成空事项；
-  // 一条事项同时指定多个已完成任务时，只有第一个任务能认领，其余任务各自生成一条独立的普通临时事项。
-  let marked = false;
-  if (item && (!item.sourceTaskId || item.sourceTaskId === task.id)) {
-    item.sourceTaskId = task.id;
-    item.unplanned = true;
-    item.unplannedAdjusted = false;
-    item.version = verNo;
-    // 事项日期继承本次事件的预计处理时间（交付件有自己的日期语义，不改其 date）
-    if (eventDate && !(item.processStartDate !== undefined)) item.date = eventDate;
-    marked = true;
-  }
-  if (!marked) {
+  // 对应的计划外临时事项：不再「认领」触发本次延期的那条事件本身 ——
+  // 事件保持原样（记录发生了什么、影响了哪些任务），每个被影响的已完成任务
+  // 各生成一条独立的计划外事项，并标为「预计事项」（新版本要做的返工还没开工），
+  // 只继承本次事件的预计处理时间与预计处理时长。
+  {
     // 已有同版本事项时先记下，避免重复保存把用户后来填的实操数据/完成状态覆盖回去
     const existed = (data.tempItems || []).some(it => it.sourceTaskId === task.id && (it.version || 'R0') === verNo);
     const copy = ensureUnplannedExpectedItem(data, task, verNo, eventDate);
-    // 多个已完成任务被同一条事件影响时，每个任务都要有一条自己的「计划外」记录：
     // 一律生成普通临时事项（交付件更新也走这里，不把交付件本身改成计划外）。
-    // 这条事项代表新版本要做的返工，此刻还没开工 —— 因此固定标为「预计事项」，
-    // 只继承本次事件的预计处理时间与预计处理时长，不继承「已完成」状态。
     const tpl = template || item;
     const untouched = !existed || (copy.status === 'planned' && !Number(copy.durationValue));
     if (untouched && (tpl || durationHours > 0)) {
@@ -3157,6 +3155,9 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
       if (tpl && tpl.createdAt) copy.createdAt = tpl.createdAt;
       // 附件不复制：同一份附件只归档一次，避免重复占用目录
     }
+    // 记录来源，删除/修改触发事件时能顺带清理这条生成出来的事项与它的延期记录
+    if (item && item.id) copy.generatedByTempItemId = item.id;
+    else if (template && template.generatedByDeliveryItemId) copy.generatedByDeliveryItemId = template.generatedByDeliveryItemId;
   }
   // 撤销完成、解冻此前的记录，让本次延期能正常计入
   task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
@@ -4589,7 +4590,8 @@ try {
       clearTargets.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
         if (task && isDelayAffectable(task)) {
-          task.delayRecords = task.delayRecords.filter(r => r.causedByTempItemId !== tempId);
+          // 记录可能挂在事件本身，也可能挂在事件为它生成的那条计划外事项上
+          task.delayRecords = task.delayRecords.filter(r => !recordCausedByTempEvent(data, r, tempId));
           recalcTaskEndDate(task);
         }
       });
@@ -4598,33 +4600,32 @@ try {
       // 完成时间之后的记录会被冻结（不显示、不计入），撤销完成/改回进行中时自动解冻补回——
       // 否则用户在完成弹窗补填后改回进行中，这条延期记录就永久丢失了。
       const sourceTaskId = oldItem.sourceTaskId;
-      const separatedTaskIds = new Set(); // 已各自生成独立计划外临时事项的任务，不再挂在本条事项上
       // 找该任务「自己那一条」计划外事项：重复保存时复用，避免重复追加延期记录
       const ownItemOf = (task, ver) => (data.tempItems || []).find(it => it.sourceTaskId === task.id && (it.version || 'R0') === (ver || task.currentVersion || 'R0'))
         || (data.tempItems || []).find(it => it.sourceTaskId === task.id && !it.version);
       if (status === 'done') affectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
         if (!task) return;
-        // 已完成任务被指定 → 自动开新版本承接本次延期；新版本计划完成时间按「事项日期 + 时长」算
-        let recordItemId = tempId;
         if (task.status === '已完成') {
-          const ver = autoNewVersionForTask(data, task, date, delayHours, description, oldItem, status);
-          // 同一条事项影响多个已完成任务时，每个任务有自己的那条计划外记录，延期记录要挂到各自的记录上
-          const own = ownItemOf(task, ver);
-          if (own) recordItemId = own.id;
+          // 已完成任务被指定 → 自动开新版本承接本次延期；新版本计划完成时间按「事项日期 + 时长」算。
+          // 每个被影响的已完成任务都会各自生成一条「预计」的计划外事项（返工还没做）。
+          autoNewVersionForTask(data, task, date, delayHours, description, oldItem, status);
         } else {
-          // 之前已升过版：复用那条计划外事项，别再往原事项上追加一条
+          // 之前已升过版：它那条计划外事项若仍是「预计」，同步本次事件的预计处理时间与时长
           const own = ownItemOf(task);
-          if (own && own.id !== tempId) recordItemId = own.id;
+          if (own && own.id !== tempId && own.status === 'planned') {
+            own.durationValue = durationValue;
+            own.durationUnit = durationUnit;
+            own.date = date;
+          }
         }
-        if (recordItemId !== tempId) separatedTaskIds.add(tid);
         const canWriteDelay = isDelayAffectable(task) || (sourceTaskId && task.id === sourceTaskId);
         if (canWriteDelay) {
-          let existingRecord = task.delayRecords.find(r => r.causedByTempItemId === recordItemId);
-          // 兼容旧数据：记录可能还挂在原事项 id 上
-          if (!existingRecord && recordItemId !== tempId) existingRecord = task.delayRecords.find(r => r.causedByTempItemId === tempId);
+          // 延期记录挂在触发事件本身（原因 = 这条事件），清单里每个任务那条「预期事项」只记返工。
+          // 兼容上一版数据：记录可能挂在事件生成出来的计划外事项上
+          let existingRecord = task.delayRecords.find(r => recordCausedByTempEvent(data, r, tempId));
           if (existingRecord) {
-            existingRecord.causedByTempItemId = recordItemId;
+            existingRecord.causedByTempItemId = tempId;
             existingRecord.delayHours = delayHours;
             existingRecord.date = date;
             existingRecord.reason = description;
@@ -4635,7 +4636,7 @@ try {
               date,
               delayHours,
               newEndDate: '',
-              causedByTempItemId: recordItemId,
+              causedByTempItemId: tempId,
               reason: description,
               version: task.currentVersion,
               createdAt: oldItem.createdAt || new Date().toISOString()
@@ -4651,8 +4652,9 @@ try {
       oldItem.durationUnit = durationUnit;
       oldItem.description = description;
       oldItem.impactType = impactType;
-      // 已经各自生成独立计划外事项的任务不再重复挂在本条记录上，避免延期记录里看起来「一条挂多人」
-      oldItem.affectedTaskIds = affectedTaskIds.filter(id => !separatedTaskIds.has(id));
+      // 事项本身只记录「发生了什么、影响了哪些任务」；每个已完成任务要做的返工各自生成计划外事项，
+      // 所以这里保留完整的受影响任务清单，不再把已独立成条的任务从本条剔除
+      oldItem.affectedTaskIds = affectedTaskIds;
 
       // Save new pending files to disk
       if (_pendingFiles.length > 0) {
@@ -4689,30 +4691,18 @@ try {
     }
 
     if (status === 'done') {
-      const separatedTaskIds = new Set();
-      const ownItemOf = (task, ver) => (data.tempItems || []).find(it => it.sourceTaskId === task.id && (it.version || 'R0') === (ver || task.currentVersion || 'R0'))
-        || (data.tempItems || []).find(it => it.sourceTaskId === task.id && !it.version);
       affectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
         if (!task) return;
-        // 已完成任务被指定 → 自动开新版本承接本次延期；新版本计划完成时间按「事项日期 + 时长」算
-        let recordItemId = newId;
-        if (task.status === '已完成') {
-          const ver = autoNewVersionForTask(data, task, date, delayHours, description, newItem, status);
-          const own = ownItemOf(task, ver);
-          if (own) recordItemId = own.id;
-        } else {
-          const own = ownItemOf(task);
-          if (own && own.id !== newId) recordItemId = own.id;
-        }
-        if (recordItemId !== newId) separatedTaskIds.add(tid);
+        // 已完成任务被指定 → 自动开新版本承接本次延期；每个任务各生成一条「预计」计划外事项
+        if (task.status === '已完成') autoNewVersionForTask(data, task, date, delayHours, description, newItem, status);
         if (isDelayAffectable(task)) {
           task.delayRecords.push({
             id: genId(),
             date,
             delayHours,
             newEndDate: '',
-            causedByTempItemId: recordItemId,
+            causedByTempItemId: newId,   // 原因 = 这条事件本身，计划外事项只记返工
             reason: description,
             version: task.currentVersion,
             createdAt: nowIso
@@ -4720,7 +4710,6 @@ try {
           recalcTaskEndDate(task);
         }
       });
-      newItem.affectedTaskIds = affectedTaskIds.filter(id => !separatedTaskIds.has(id));
     }
   }
 
@@ -5073,14 +5062,16 @@ function deleteTempItem(id) {
     item.affectedTaskIds.forEach(tid => {
       const task = data.tasks.find(t => t.id === tid);
       if (task) {
-        task.delayRecords = task.delayRecords.filter(r => r.causedByTempItemId !== id);
+        // 记录可能挂在事件本身，也可能挂在事件为它生成的那条计划外事项上
+        task.delayRecords = task.delayRecords.filter(r => !recordCausedByTempEvent(data, r, id));
         recalcTaskEndDate(task);
       }
     });
     // Delete attachments folder from disk
     deleteAttachmentsFolder(item);
   }
-  data.tempItems = data.tempItems.filter(t => t.id !== id);
+  // 该事件为已完成任务生成的计划外事项随事件一起删除（它们只服务于这条事件）
+  data.tempItems = data.tempItems.filter(t => t.id !== id && t.generatedByTempItemId !== id);
   saveData(data);
   showUndoToast("临时事项已删除");
   renderTempItems();
@@ -5428,7 +5419,8 @@ try {
     if (task.status === '已完成') {
       const eventDate = processStartDate || deliveryDate;
       autoNewVersionForTask(data, task, eventDate, processHours, description, null, status === 'planned' ? 'planned' : 'done', {
-        durationValue: processHours, durationUnit: 'h', date: eventDate, status: status === 'planned' ? 'planned' : 'done', createdAt
+        durationValue: processHours, durationUnit: 'h', date: eventDate, status: status === 'planned' ? 'planned' : 'done', createdAt,
+        generatedByDeliveryItemId: itemId
       });
     }
     // 不参与延期的任务（未开始 / 暂停）：不动其记录
@@ -5591,6 +5583,8 @@ function deleteDeliveryItem(id) {
     });
     deleteAttachmentsFolder(item);
   }
+  // 该交付件为已完成任务生成的计划外事项随交付件一起删除
+  data.tempItems = (data.tempItems || []).filter(t => t.generatedByDeliveryItemId !== id);
   data.deliveryItems = data.deliveryItems.filter(t => t.id !== id);
   saveData(data);
   showUndoToast("交付件更新已删除");
