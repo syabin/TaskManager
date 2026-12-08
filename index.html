@@ -119,8 +119,27 @@ html.nav-expanded .proj-nav-toggle::before, body.nav-expanded .proj-nav-toggle::
   .proj-nav-toggle { left: 0; }
   .tab-content { padding-left: 24px; }
 }
+/* 小窗口适配：侧栏改为浮层，不再挤占内容宽度；内容区始终从 24px 起 */
+@media (max-width: 1100px) {
+  html, body { --nav-w: 0px !important; }
+  .tab-content { padding-left: 24px !important; padding-right: 16px !important; }
+  .proj-nav { box-shadow: 3px 0 16px rgba(0,0,0,.18); }
+  .proj-nav-toggle { left: 0 !important; }
+  .tab-bar { padding: 0 16px; }
+  .stats-grid-compact { flex-wrap: wrap; gap: 10px 14px; }
+  .stats-grid-compact .stat-value { font-size: 15px; }
+}
+/* 极窄窗口：进一步压缩内边距，标题栏允许换行 */
+@media (max-width: 720px) {
+  .tab-content { padding-left: 12px !important; padding-right: 12px !important; }
+  .card-header { flex-wrap: wrap; gap: 8px; }
+  #tab-tasks .card, #tab-review .card, #tab-data .card, #tab-heatmap .card { padding: 0 12px 12px; }
+  #tab-delays .card { padding: 0 12px; }
+  .app-header { padding: 10px 14px; }
+  .app-header h1 { font-size: 15px; }
+}
 
-.btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; transition: all 0.2s; }
+.btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; transition: all 0.2s; white-space: nowrap; }
 .btn-primary { background: var(--primary); color: white; }
 .btn-primary:hover { background: var(--primary-dark); }
 .btn-danger { background: var(--danger); color: white; }
@@ -215,6 +234,11 @@ tr:hover { background: var(--bg-light); }
 
 .filter-bar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; align-items: flex-end; flex-shrink: 0; }
 .filter-bar .form-group { min-width: 120px; }
+/* 分页条：允许换行，按钮不压缩文字（小窗口下不再竖排） */
+.pagination-bar { flex-wrap: wrap; row-gap: 8px; }
+.pagination-bar > div { flex-wrap: wrap; row-gap: 8px; }
+.pagination-bar .btn { flex-shrink: 0; white-space: nowrap; }
+#delayPagination, #tempPagination, #deliveryPagination { flex-wrap: wrap; row-gap: 6px; }
 
 .timeline { border-left: 3px solid var(--primary); padding-left: 16px; margin-left: 8px; }
 .timeline-item { position: relative; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px dashed var(--border-light); }
@@ -231,7 +255,9 @@ tr:hover { background: var(--bg-light); }
   100% { background: transparent; box-shadow: inset 3px 0 0 transparent; }
 }
 .project-group-title { transition: background .3s ease; }
-.project-group table { table-layout: fixed; width: 100%; }
+/* 任务表按内容自适应列宽：操作列有 6 个按钮，固定布局会把它压到 1/10 宽导致按钮被裁；
+   改成 auto 后各列按内容撑开，配合页面自动缩放保证整行放得下 */
+.project-group table { table-layout: auto; width: 100%; }
 .project-group th:nth-child(1) { width: 91px; }
 .project-group th:nth-child(2) { width: 130px; }
 .project-group th:nth-child(3) { width: 159px; }
@@ -496,18 +522,22 @@ try {
 } catch (e) {
   document.documentElement.classList.add('nav-expanded');
 }
-// 页面缩放：渲染前按当前标签页记住的基准宽度预设 zoom，避免刷新时闪一下
-// 基准存 {标签页: 目标布局宽度}，缩放 = 窗口宽度 / 目标宽度（窗口越窄自动缩得越小）
+// 页面缩放：默认自动适配（init 后测量内容宽度自动定），首屏先用上次结果预设防闪烁；
+// 手动 ± 过的标签页用记住的目标宽度换算。
 try {
-  var _zt = JSON.parse(localStorage.getItem('tm-zoom-targets') || '{}');
   var _ztab = localStorage.getItem('tm-active-tab') || 'tasks';
-  var _ztw = _zt[_ztab];
-  var _zw = window.outerWidth || (window.screen && window.screen.width) || 1920;
-  if (_ztw > 0 && _zw > 0) {
-    var _zs = Math.max(0.5, Math.min(1.5, _zw / _ztw));
-    _zs = Math.round(_zs * 100) / 100;
-    if (_zs !== 1) document.documentElement.style.zoom = String(_zs);
+  var _zoff = JSON.parse(localStorage.getItem('tm-zoom-auto-off') || '[]') || [];
+  var _zs = 1;
+  if (_zoff.indexOf(_ztab) >= 0) {
+    var _zt = JSON.parse(localStorage.getItem('tm-zoom-targets') || '{}') || {};
+    var _zw = window.outerWidth || (window.screen && window.screen.width) || 1920;
+    if (_zt[_ztab] > 0) _zs = _zw / _zt[_ztab];
+  } else {
+    var _zl = JSON.parse(localStorage.getItem('tm-zoom-last') || '{}') || {};
+    if (_zl[_ztab] > 0) _zs = _zl[_ztab];
   }
+  _zs = Math.max(0.5, Math.min(1.2, Math.round(_zs * 100) / 100));
+  if (_zs !== 1) document.documentElement.style.zoom = String(_zs);
 } catch (e) {}
 </script>
 </head>
@@ -519,7 +549,7 @@ try {
   <div class="header-status-group">
     <span id="dataStatus" class="data-status-inline"></span>
     <span id="ghAutoStatus" class="gh-auto-status" title=""></span>
-    <span class="zoom-ctl" title="页面缩放：调整后自动按当前窗口宽度记住，换屏幕自动适配；点百分比复位到 100%">
+    <span class="zoom-ctl" id="zoomCtl" title="页面缩放">
       <button type="button" id="zoomOutBtn" onclick="zoomStep(-0.05)" title="缩小页面">−</button>
       <span class="zoom-val" id="zoomVal" onclick="zoomReset()" title="点击复位到 100%">100%</span>
       <button type="button" id="zoomInBtn" onclick="zoomStep(0.05)" title="放大页面">＋</button>
@@ -1513,12 +1543,17 @@ function addWorkingDays(dateStr, workDays) {
 }
 
 // ====== 页面自适应缩放 ======
-// 每个标签页独立记住一个「目标布局宽度」（= 窗口宽度 / 当前缩放）。
-// 窗口变窄（换到小屏）时自动按比例缩小，保证表格一行放得下；+/- 微调后即重新记住基准。
-const ZOOM_KEY = 'tm-zoom-targets';
-const ZOOM_MIN = 0.5, ZOOM_MAX = 1.5;
+// 默认「自动」：测量当前标签页内容的自然宽度，套用刚好放得下（且尽量填满）的缩放。
+// 手动 ± 后该标签页转为「手动」，记住目标布局宽度；点百分比可复位回自动。
+const ZOOM_KEY = 'tm-zoom-targets';          // 手动模式：{标签页: 目标布局宽度}
+const ZOOM_AUTO_OFF = 'tm-zoom-auto-off';    // 手动模式标记：[标签页...]
+const ZOOM_LAST = 'tm-zoom-last';            // 上次自动结果：{标签页: 缩放}（首屏预设用）
+const ZOOM_MIN = 0.5, ZOOM_MAX = 1.2;
 function zoomLoadTargets() { try { return JSON.parse(localStorage.getItem(ZOOM_KEY) || '{}') || {}; } catch (e) { return {}; } }
 function zoomSaveTargets(t) { try { localStorage.setItem(ZOOM_KEY, JSON.stringify(t)); } catch (e) {} }
+function zoomManualTabs() { try { return JSON.parse(localStorage.getItem(ZOOM_AUTO_OFF) || '[]') || []; } catch (e) { return []; } }
+function zoomSaveManualTabs(arr) { try { localStorage.setItem(ZOOM_AUTO_OFF, JSON.stringify(arr)); } catch (e) {} }
+function zoomSaveLast(tab, scale) { try { const o = JSON.parse(localStorage.getItem(ZOOM_LAST) || '{}') || {}; if (o[tab] === scale) return; o[tab] = scale; localStorage.setItem(ZOOM_LAST, JSON.stringify(o)); } catch (e) {} }
 function zoomWinWidth() { return window.outerWidth || (window.screen && window.screen.width) || 1920; }
 function zoomCurrentTab() {
   const el = document.querySelector('.tab-content.active');
@@ -1534,18 +1569,119 @@ function zoomUpdateUI(scale) {
   const out = document.getElementById('zoomOutBtn'), inn = document.getElementById('zoomInBtn');
   if (out) out.disabled = scale <= ZOOM_MIN + 0.001;
   if (inn) inn.disabled = scale >= ZOOM_MAX - 0.001;
+  const ctl = document.getElementById('zoomCtl');
+  if (ctl) {
+    const tab = zoomCurrentTab();
+    const auto = zoomManualTabs().indexOf(tab) < 0;
+    ctl.title = auto
+      ? '自动适配：按内容宽度自动缩放。用 −/＋ 可微调（转为手动并记住）；点百分比恢复自动'
+      : '手动缩放：已记住当前窗口。用 −/＋ 继续调整；点百分比恢复自动适配';
+  }
 }
-// 按当前标签页基准 + 当前窗口宽度重算缩放
+// 测量当前标签页：卡片可用内宽 avail vs 内容所需宽度 need（都在 100% 缩放下测）
+// 表格是 table-layout:fixed + width:100%，会压缩列宽导致按钮/文字换行，
+// 所以临时改成 auto + max-content 量出"一行不换行"的真实宽度。
+function zoomMeasure(tab) {
+  const root = document.documentElement;
+  const prevZoom = root.style.zoom;
+  root.style.zoom = ''; // 必须在 100% 下测量，否则结果被当前缩放污染
+  let avail = 0, need = 0;
+  const scope = document.getElementById('tab-' + tab);
+  if (scope) {
+    const card = scope.querySelector('.card') || scope;
+    // 列表容器（表格真正的父级）的 clientWidth 已扣掉卡片内边距与竖向滚动条，最准
+    const list = scope.querySelector('#taskList, #delayList, .card-body');
+    if (list && list.clientWidth > 0) {
+      avail = list.clientWidth;
+    } else {
+      const cs = getComputedStyle(card);
+      avail = card.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    }
+    // 批量测量：先把所有表格改成 max-content，一次布局后统一读宽度，再统一还原，
+    // 避免逐表切换样式导致 N 次重排（项目多时明显）
+    const tables = Array.prototype.slice.call(scope.querySelectorAll('table'));
+    const saved = [];
+    tables.forEach(tb => {
+      saved.push({ layout: tb.style.tableLayout, width: tb.style.width });
+      tb.style.tableLayout = 'auto';
+      tb.style.width = 'max-content';
+    });
+    tables.forEach(tb => { const w = tb.scrollWidth; if (w > need) need = w; });
+    tables.forEach((tb, i) => { tb.style.tableLayout = saved[i].layout; tb.style.width = saved[i].width; });
+    if (!need) need = avail;
+  }
+  root.style.zoom = prevZoom;
+  return { avail: avail, need: need };
+}
+// 自动模式：缩放 = 可用宽 / 内容所需宽；内容比容器窄时保持 100%（不放大，避免字虚）
+// 恰好放下时保持 100%；需要缩小时留 2px 余量并向下取整到 1%，
+// 防止四舍五入后反而略大于可用宽度、仍差几像素换行
+function zoomAutoScale(tab) {
+  const m = zoomMeasure(tab);
+  if (!m.avail || !m.need) return 1;
+  if (m.need <= m.avail) return 1;
+  const s = (m.avail - 2) / m.need;
+  return Math.max(ZOOM_MIN, Math.floor(s * 100) / 100);
+}
+// 应用缩放：自动模式重新测量；手动模式按记住的目标宽度换算
 function applyZoom(tab) {
   tab = tab || zoomCurrentTab();
-  const targets = zoomLoadTargets();
-  const w = zoomWinWidth();
-  let scale = targets[tab] > 0 ? w / targets[tab] : 1;
+  const manual = zoomManualTabs().indexOf(tab) >= 0;
+  let scale;
+  if (manual) {
+    const targets = zoomLoadTargets();
+    const w = zoomWinWidth();
+    scale = targets[tab] > 0 ? w / targets[tab] : 1;
+  } else {
+    scale = zoomAutoScale(tab);
+  }
   scale = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(scale * 100) / 100));
   document.documentElement.style.zoom = scale === 1 ? '' : String(scale);
   zoomUpdateUI(scale);
   if (typeof updateNavTop === 'function') updateNavTop();
+  // 测量只是估算（字体加载、滚动条出现时机都会带来几像素误差）。
+  // 应用后再实地检查一遍：表头/操作列若仍被裁掉，就逐 1% 再缩，直到放得下。
+  if (!manual) {
+    requestAnimationFrame(function () {
+      try { zoomVerifyFit(tab); } catch (e) {}
+    });
+  }
 }
+// 检测当前标签页是否有「不该被截断」的单元格仍被裁剪（表头、每行最后一列=操作列）
+// 说明列/任务名列本来就设计成省略号，不参与判定
+function zoomRowOverflows(tab) {
+  const scope = document.getElementById('tab-' + tab);
+  if (!scope) return false;
+  const cells = scope.querySelectorAll('th, td:last-child');
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (c.scrollWidth > c.clientWidth + 1) return true;
+  }
+  return false;
+}
+// 自动模式下自我修正：仍溢出就继续缩小（最多 8 步，避免死循环）
+function zoomVerifyFit(tab) {
+  const scope = document.getElementById('tab-' + tab);
+  if (!scope || !scope.classList.contains('active')) return;
+  if (zoomManualTabs().indexOf(tab) >= 0) return;
+  let guard = 0;
+  let changed = false;
+  while (zoomRowOverflows(tab) && guard < 8) {
+    const cur = zoomGetScale();
+    if (cur <= ZOOM_MIN + 0.001) break;
+    const next = Math.max(ZOOM_MIN, Math.round((cur - 0.01) * 100) / 100);
+    if (next >= cur) break;
+    document.documentElement.style.zoom = next === 1 ? '' : String(next);
+    zoomUpdateUI(next);
+    changed = true;
+    guard++;
+  }
+  if (changed) {
+    zoomSaveLast(tab, zoomGetScale());
+    if (typeof updateNavTop === 'function') updateNavTop();
+  }
+}
+// 手动微调：转为手动模式，按当前窗口宽度记住新的目标宽度
 function zoomStep(delta) {
   const tab = zoomCurrentTab();
   const cur = zoomGetScale();
@@ -1555,17 +1691,42 @@ function zoomStep(delta) {
   const targets = zoomLoadTargets();
   if (next === 1) delete targets[tab]; else targets[tab] = Math.round(zoomWinWidth() / next);
   zoomSaveTargets(targets);
+  const manual = zoomManualTabs();
+  if (manual.indexOf(tab) < 0) { manual.push(tab); zoomSaveManualTabs(manual); }
   zoomUpdateUI(next);
   if (typeof updateNavTop === 'function') updateNavTop();
-  showToast(`已缩放到 ${Math.round(next * 100)}%，并按当前窗口宽度记住（换屏自动适配）`);
+  showToast(`已缩放到 ${Math.round(next * 100)}%（手动），点百分比可恢复自动适配`);
 }
+// 复位：清除手动标记，回到自动适配
 function zoomReset() {
   const tab = zoomCurrentTab();
   const targets = zoomLoadTargets();
   delete targets[tab];
   zoomSaveTargets(targets);
+  const manual = zoomManualTabs().filter(t => t !== tab);
+  zoomSaveManualTabs(manual);
   applyZoom(tab);
-  showToast('已复位为 100%（清除了该标签页的缩放记忆）');
+  showToast('已恢复自动适配');
+}
+// 内容变化后（渲染完表格）自动重算缩放；rAF 合并，避免多次渲染重复测量
+var _zoomRaf = 0;
+function scheduleAutoZoom() {
+  if (_zoomRaf) return;
+  _zoomRaf = requestAnimationFrame(function () {
+    _zoomRaf = 0;
+    try { applyZoom(); } catch (e) {}
+  });
+}
+// 一次性迁移：旧版本的手动缩放在升级到「自动适配」后作废，默认让页面自己算
+function zoomMigrateToAuto() {
+  const FLAG = 'tm-zoom-auto-default-v1';
+  try {
+    if (localStorage.getItem(FLAG) === '1') return;
+    localStorage.setItem(ZOOM_AUTO_OFF, '[]');
+    localStorage.removeItem(ZOOM_KEY);
+    localStorage.removeItem(ZOOM_LAST);
+    localStorage.setItem(FLAG, '1');
+  } catch (e) {}
 }
 
 // ====== Tab Switching ======
@@ -1946,6 +2107,8 @@ function bindProjNavDrag() {
 function jumpToProject(project) {
   switchTab('tasks');
   setTimeout(function () {
+    // 小窗口下侧栏是浮层，跳转后自动收起，露出内容
+    if (window.innerWidth <= 1100 && !_projNavCollapsed) { _projNavCollapsed = true; _applyProjNavState(); }
     document.querySelectorAll('.proj-nav-item').forEach(x => x.classList.toggle('active', x.dataset.project === project));
     let el = null;
     try { el = document.querySelector('.project-group[data-project="' + CSS.escape(project) + '"]'); } catch (e) {}
@@ -1978,7 +2141,12 @@ function _applyProjNavState() {
 function restoreProjNavState() {
   let saved = '';
   try { saved = localStorage.getItem('tm-nav-collapsed') || ''; } catch (e) {}
-  _projNavCollapsed = (saved === '1') || document.documentElement.classList.contains('nav-collapsed');
+  // 小窗口下侧栏是浮层，默认折叠，避免一进来就盖住内容；大屏沿用用户偏好
+  if (window.innerWidth <= 1100) {
+    _projNavCollapsed = true;
+  } else {
+    _projNavCollapsed = (saved === '1') || document.documentElement.classList.contains('nav-collapsed');
+  }
   if (saved === '1') document.documentElement.classList.remove('nav-expanded');
   _applyProjNavState();
 }
@@ -3370,6 +3538,7 @@ function renderTasks() {
   }
   document.getElementById('taskList').innerHTML = html;
   renderProjNav(); // 项目增删或改名后同步侧栏
+  try { scheduleAutoZoom(); } catch (e) {}
 }
 
 // 属性列下拉的 HTML（项目级：同项目号共享一个属性）
@@ -5763,6 +5932,7 @@ function renderDelayItems() {
   });
   html += '</tbody></table>';
   document.getElementById('delayList').innerHTML = html;
+  try { scheduleAutoZoom(); } catch (e) {}
 }
 
 // Backwards-compatible wrappers (kept so save/delete call sites keep working)
@@ -8606,10 +8776,18 @@ async function init() {
     bindProjNavDrag();
     updateNavTop();
     renderProjNav();
-    window.addEventListener('resize', function () { updateNavTop(); try { applyZoom(); } catch (e) {} });
+    window.addEventListener('resize', function () {
+      updateNavTop();
+      // 窗口缩到小屏时自动折叠侧栏（浮层不占位），避免盖住内容
+      try {
+        if (window.innerWidth <= 1100 && !_projNavCollapsed) { _projNavCollapsed = true; _applyProjNavState(); }
+      } catch (e) {}
+      // 拖动窗口重算缩放：rAF 合并，避免连续测量卡顿
+      try { scheduleAutoZoom(); } catch (e) {}
+    });
   } catch (e) {}
-  // 初始化页面缩放（首屏已由 head 内联脚本预设，这里同步按钮状态）
-  try { applyZoom(); } catch (e) {}
+  // 初始化页面缩放（先做一次性迁移，让旧的手动设置回到自动适配）
+  try { zoomMigrateToAuto(); applyZoom(); } catch (e) {}
   // 异步加载官方节假日数据
   await loadHolidaysFromAPI();
   // 恢复存档路径
