@@ -283,6 +283,18 @@ tr:hover { background: var(--bg-light); }
 /* 曾为「计划外」、后来取消勾选 → 改为灰色的「计划已调整」 */
 .unplanned-tag.adjusted { background: #e9ecef; color: #495057; border-color: #ced4da; }
 .unplanned-tag.adjusted:hover { background: #dee2e6; color: #343a40; }
+/* 版本徽标：任务名后显示当前版本 R0/R1/R2，点击打开版本历史 */
+.version-tag {
+  display: inline-block; background: #e7e9fc; color: #3730a3; border: 1px solid #c7d2fe;
+  border-radius: 4px; padding: 0 5px; font-size: 11px; font-weight: 500; margin-left: 6px;
+  vertical-align: middle; white-space: nowrap; cursor: pointer;
+}
+.version-tag:hover { background: #dbe2ff; }
+/* 时间线里的版本切换节点 */
+.version-node { background: #eef2ff; border-left: 3px solid #6366f1; padding: 8px 12px; border-radius: 4px; margin: 8px 0; }
+.version-node-title { font-weight: 600; color: #3730a3; }
+.version-node-meta { font-size: 12px; color: #666; margin-top: 3px; }
+.blocked-out-tag { display:inline-block; background:#f1f5f9; color:#64748b; border:1px solid #e2e8f0; border-radius:4px; padding:0 5px; font-size:11px; margin-left:6px; }
 /* 说明列：文字与「计划外 / 计划已调整」标签同一行内联，标签紧跟文字末尾（由文字长度决定位置，不会被挤到列最右），
    文字过长时先省略号截断，标签始终可见、不会被换行压住 */
 .delay-desc { display: inline-block; max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
@@ -829,7 +841,14 @@ function loadData() {
     // tempItems status normalization: 'planned' = 预期事件（先记后补时间），'done' = 已发生
     data.tempItems.forEach(t => { if (!t.status) t.status = 'done'; });
     // tasks pauseRecords normalization: 暂停/启动记录（独立于延期记录，暂停期间不记延期）
-    data.tasks.forEach(t => { if (!t.pauseRecords) t.pauseRecords = []; });
+    // versions normalization: 任务版本历史（R0/R1/R2...）；老任务补一个 R0 初始版本
+    data.tasks.forEach(t => {
+      if (!t.pauseRecords) t.pauseRecords = [];
+      if (!t.versions || !t.versions.length) {
+        t.versions = [{ version: 'R0', reason: '初始版本', trigger: 'initial', date: t.createdAt || t.startDate || new Date().toISOString(), createdAt: t.createdAt || new Date().toISOString() }];
+      }
+      if (!t.currentVersion) t.currentVersion = 'R0';
+    });
     return data;
   } catch { return { tasks: [], tempItems: [], deliveryItems: [], holidays: [] }; }
 }
@@ -2642,6 +2661,239 @@ function savePlanEdit(project) {
   showUndoToast(`已更新 ${changed} 项原始计划并重算 ${recalcCount} 项延期`);
 }
 
+// ====== 交付件阻塞期：阻塞起 → 开始处理前，期间的其它延期不计入 ======
+// 返回该任务所有「阻塞期」区间 [{start, end, itemId, desc}]：
+//   start = 阻塞记录的交付件日期；end = 同一交付件的「开始处理」日期（process 记录的 processStartDate）
+//   若没有开始处理记录，则 end = 当天之后视为仍在阻塞（用 '9999' 兜底），配合任务的完成时间截断
+function getBlockingWindows(task) {
+  const recs = (task.delayRecords || []).filter(r => !r._frozen);
+  const wins = [];
+  recs.forEach(r => {
+    if (r.type !== 'delivery' || r.effectType !== 'block') return;
+    const start = dOnly(r.deliveryDate || r.date);
+    if (!start) return;
+    const itemId = r.causedByDeliveryItemId;
+    // 找同一交付件的开始处理日期作为阻塞期终点
+    let end = '9999-12-31';
+    if (itemId) {
+      const proc = recs.find(x => x.type === 'delivery' && x.effectType === 'process' && x.causedByDeliveryItemId === itemId && x.processStartDate);
+      if (proc) end = dOnly(proc.processStartDate);
+    }
+    wins.push({ start, end, itemId, desc: r.reason || '交付件阻塞' });
+  });
+  return wins;
+}
+
+// 某条临时事项记录的日期是否落在任一阻塞期内（[start, end)）
+function inBlockingWindow(dateStr, wins) {
+  const d = dOnly(dateStr);
+  if (!d) return false;
+  return wins.some(w => d >= w.start && d < w.end);
+}
+
+// 时间线顶部置顶提醒：任务当前是否处于交付件阻塞排后期
+function blockedNoticeHtml(task) {
+  const wins = getBlockingWindows(task);
+  if (!wins.length || task.status === '已完成') return '';
+  // 只提醒「仍在进行中」的阻塞（结束日期在未来或无开始处理日）
+  const today = fmtDateLocal(new Date());
+  const ongoing = wins.filter(w => w.end > today && w.start <= today);
+  if (!ongoing.length) return '';
+  const w = ongoing[0];
+  const endText = w.end >= '9999' ? '尚未开始处理' : ('预计 ' + w.end + ' 开始处理');
+  return `<p style="font-size:12px; color:#856404; background:#fff3cd; border:1px solid #ffe08a; border-radius:6px; padding:8px 10px; margin-bottom:12px;">
+    ⛔ <b>该任务已被交付件阻塞，排到很后面</b>：${escAttr(w.desc)}（${w.start} 起，${endText}）。阻塞期内的其它延期不计入，开始处理后恢复顺延。
+  </p>`;
+}
+
+// ====== 任务版本（R0 / R1 / R2 ...）======
+// 版本 = 一次重新定版：换版即归档当前版本、以新计划完成时间为基线继续算延期。
+// 与「计划调整」的区别：版本带触发原因与独立时间线节点，可追溯每一版为何而改。
+function nextVersionLabel(task) {
+  const vers = task.versions || [];
+  let max = 0;
+  vers.forEach(v => { const m = /^R(\d+)$/.exec(v.version || ''); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  return 'R' + (max + 1);
+}
+
+function showVersionForm(taskId) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  const nextVer = nextVersionLabel(task);
+  const triggerOpts = [
+    ['delivery', '交付件更新导致'],
+    ['newreq', '新需求更新'],
+    ['initial', '初版 / 重新定版'],
+    ['other', '其它原因']
+  ].map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
+  openModal(`
+    <div class="modal-header"><h3>新增版本 - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-body">
+      <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;background:#eef2ff;padding:8px 10px;border-radius:6px;">
+        当前版本 <b>${escAttr(task.currentVersion || 'R0')}</b>。新版本会以新的计划完成时间为基线重新计算延期；此前各版的延期记录会保留并在时间线里按版本分组。
+      </p>
+      <div class="form-row">
+        <div class="form-group"><label>版本号</label><input type="text" id="mVerNo" value="${nextVer}" style="width:100px;"></div>
+        <div class="form-group"><label>版本日期</label><input type="datetime-local" id="mVerDate" value="${nowLocalDT()}"></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>触发原因</label><select id="mVerTrigger">${triggerOpts}</select></div>
+        <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEnd" value="${dOnly(task.currentEndDate || task.plannedEndDate)}"></div>
+      </div>
+      <div class="form-group"><label>版本说明</label><textarea id="mVerNote" rows="2" placeholder="如：客户要求重算 BOM、新增 900L 搅拌机需求等"></textarea></div>
+      ${task.status === '已完成' ? '<p style="font-size:12px;color:#856404;background:#fff9e6;border:1px solid #ffe08a;border-radius:6px;padding:8px 10px;">该任务已完成。开新版本会自动撤销完成状态、解冻此前的延期记录，任务恢复为「进行中」。</p>' : ''}
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" data-enter-submit onclick="saveTaskVersion('${taskId}')">确认新增版本</button>
+    </div>
+  `);
+}
+
+function saveTaskVersion(taskId) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  const verNo = (document.getElementById('mVerNo').value || '').trim();
+  const verDate = document.getElementById('mVerDate').value || nowLocalDT();
+  const trigger = document.getElementById('mVerTrigger').value;
+  const newEnd = document.getElementById('mVerEnd').value;
+  const note = (document.getElementById('mVerNote').value || '').trim();
+  if (!verNo) { showToast('请填写版本号', 'error'); return; }
+  if ((task.versions || []).some(v => v.version.toLowerCase() === verNo.toLowerCase())) { showToast('该版本号已存在', 'error'); return; }
+  if (!newEnd) { showToast('请填写该版计划完成时间', 'error'); return; }
+
+  task.versions = task.versions || [];
+  // 封存当前版本
+  const cur = task.versions[task.versions.length - 1];
+  if (cur) cur.closedAt = verDate;
+  // 追加新版本
+  const verRec = { version: verNo, reason: note || trigger, trigger, date: verDate, plannedEndDate: newEnd, createdAt: nowLocalDT() };
+  task.versions.push(verRec);
+  task.currentVersion = verNo;
+  task.plannedEndDate = newEnd;
+
+  // 已完成任务开新版本：撤销完成、解冻记录
+  if (task.status === '已完成') {
+    task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
+    delete task.completedAt;
+    task.status = '进行中';
+  }
+
+  task.delayRecords = task.delayRecords || [];
+  task.delayRecords.push({
+    id: genId(),
+    type: 'version',
+    version: verNo,
+    trigger,
+    date: verDate,
+    adjustToDate: newEnd,
+    reason: note || ('新版本 ' + verNo),
+    versionReason: note || trigger,
+    newEndDate: '',
+    createdAt: nowLocalDT()
+  });
+
+  syncCompletionFrozenRecords(task);
+  recalcTaskEndDate(task);
+  saveData(data);
+  closeModal();
+  showToast(`已新增版本 ${verNo}`);
+  renderTasks();
+}
+
+function editTaskVersion(taskId, version) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  const v = (task.versions || []).find(x => x.version === version);
+  if (!v) return;
+  openModal(`
+    <div class="modal-header"><h3>编辑版本 ${escAttr(version)} - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-body">
+      <div class="form-row">
+        <div class="form-group"><label>版本日期</label><input type="datetime-local" id="mVerEditDate" value="${toDT(v.date)}"></div>
+        <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEditEnd" value="${dOnly(v.plannedEndDate || task.plannedEndDate)}"></div>
+      </div>
+      <div class="form-group"><label>版本说明</label><textarea id="mVerEditNote" rows="2">${escAttr(v.reason || '')}</textarea></div>
+    </div>
+    <div class="modal-footer">
+      ${version !== 'R0' ? `<button class="btn btn-danger" onclick="deleteTaskVersion('${taskId}','${version}')" style="margin-right:auto;">删除此版本</button>` : ''}
+      <button class="btn btn-outline" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" data-enter-submit onclick="saveTaskVersionEdit('${taskId}','${version}')">保存</button>
+    </div>
+  `);
+}
+
+function saveTaskVersionEdit(taskId, version) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  const v = (task.versions || []).find(x => x.version === version);
+  if (!v) return;
+  v.date = document.getElementById('mVerEditDate').value || v.date;
+  v.plannedEndDate = document.getElementById('mVerEditEnd').value || v.plannedEndDate;
+  v.reason = (document.getElementById('mVerEditNote').value || '').trim();
+  // 同步版本切换记录的说明/基线
+  (task.delayRecords || []).forEach(r => {
+    if (r.type === 'version' && r.version === version) {
+      r.date = v.date; r.adjustToDate = v.plannedEndDate; r.versionReason = v.reason; r.reason = v.reason || r.reason;
+    }
+  });
+  recalcTaskEndDate(task);
+  saveData(data);
+  closeModal();
+  showToast('版本已更新');
+  renderTasks();
+}
+
+function deleteTaskVersion(taskId, version) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  if (!confirm(`确定删除版本 ${version} 吗？该版时间线里的延期记录会一并移除。`)) return;
+  const idx = (task.versions || []).findIndex(x => x.version === version);
+  if (idx === -1) return;
+  task.versions.splice(idx, 1);
+  // 移除该版本产生的延期记录（含该版内的临时/交付/调整等，按 version 归属）
+  const laterVersions = task.versions.map(v => v.version);
+  task.delayRecords = (task.delayRecords || []).filter(r => {
+    if (r.type === 'version' && r.version === version) return false;
+    if (r.version === version) return false;
+    return true;
+  });
+  // 回退当前版本到最后一个版本
+  const last = task.versions[task.versions.length - 1];
+  task.currentVersion = last ? last.version : 'R0';
+  task.plannedEndDate = last && last.plannedEndDate ? last.plannedEndDate : task.plannedEndDate;
+  recalcTaskEndDate(task);
+  saveData(data);
+  closeModal();
+  showToast(`版本 ${version} 已删除`);
+  renderTasks();
+}
+
+function showTaskVersions(taskId) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  const vers = task.versions || [];
+  const rows = vers.map((v, i) => `
+    <div class="version-node">
+      <div class="version-node-title">${escAttr(v.version)} ${v.version === task.currentVersion ? '（当前）' : ''} · ${escAttr(v.reason || v.trigger || '')}</div>
+      <div class="version-node-meta">版本日期 ${formatDate(v.date)} · 计划完成 ${formatDate(v.plannedEndDate)}${v.closedAt ? ' · 封存 ' + formatDate(v.closedAt) : ''}</div>
+      <div style="margin-top:6px;"><button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}','${escAttr(v.version)}')">编辑</button></div>
+    </div>`).join('');
+  openModal(`
+    <div class="modal-header"><h3>版本历史 - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-body">
+      ${rows}
+      <div style="margin-top:12px;"><button class="btn btn-primary" onclick="closeModal();showVersionForm('${taskId}')">＋ 新增版本</button></div>
+    </div>
+  `);
+}
+
 function renderTasks() {
   const data = loadData();
 
@@ -2751,15 +3003,16 @@ function renderTasks() {
       <thead><tr><th>项目号</th><th>项目名称</th><th>任务名称</th><th>开始时间</th><th>计划完成时间</th><th>计划调整</th><th>当前完成时间</th><th>状态</th><th>延期</th><th>操作</th></tr></thead><tbody>`;
     projTasks.forEach(t => {
       const activeRecs = activeDelayRecords(t);
-      const delayCount = activeRecs.filter(r => r.type !== 'status' && r.type !== 'complete').length;
+      const delayCount = activeRecs.filter(r => r.type !== 'status' && r.type !== 'complete' && r.type !== 'version').length;
       const statusCount = activeRecs.filter(r => r.type === 'status' || r.type === 'complete').length;
+      const versionCount = (t.versions || []).length;
       const pauseCount = (t.pauseRecords || []).length;
       // 去空格，适配收窄后的延期列
-      const delayLabel = delayCount > 0 ? delayCount + '次延期' : (statusCount > 0 ? statusCount + '次变更' : (pauseCount > 0 ? pauseCount + '次暂停' : ''));
+      const delayLabel = delayCount > 0 ? delayCount + '次延期' : (statusCount > 0 ? statusCount + '次变更' : (pauseCount > 0 ? pauseCount + '次暂停' : (versionCount > 1 ? (versionCount - 1) + '次换版' : '')));
       const hasDelay = t.currentEndDate !== (t.adjustedEndDate || t.plannedEndDate);
       const nameCell = isEditing
         ? `<td class="task-name-cell"><input type="text" class="plan-inline-input" id="planName_${t.id}" value="${escAttr(t.taskName)}" title="${escAttr(t.taskName)}"></td>`
-        : `<td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${t.unplanned ? '<span class="unplanned-tag" title="计划外任务：已生成对应的预期临时事项">计划外</span>' : ''}</td>`;
+        : `<td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${(t.versions || []).length > 1 ? `<span class="version-tag" title="点击查看版本历史" onclick="showTaskVersions('${t.id}')">${escAttr(t.currentVersion || 'R0')}</span>` : ''}${t.unplanned ? '<span class="unplanned-tag" title="计划外任务：已生成对应的预期临时事项">计划外</span>' : ''}</td>`;
       const startCell = isEditing
         ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planStart_${t.id}" value="${dOnly(t.startDate)}"></td>`
         : `<td class="date-cell" title="${formatDate(t.startDate)}">${formatDate(t.startDate)}</td>`;
@@ -2781,6 +3034,7 @@ function renderTasks() {
           ${t.status === '暂停'
             ? `<button class="btn btn-outline btn-sm" onclick="resumeTask('${t.id}')" style="color:#856404;" title="启动任务，恢复顺延">▶ 启动</button>`
             : `<button class="btn btn-outline btn-sm" onclick="pauseTask('${t.id}')" title="${t.status === '已完成' ? '任务已完成，无需暂停' : '暂停任务：期间不计延期'}" ${t.status === '已完成' ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''}>⏸ 暂停</button>`}
+          <button class="btn btn-outline btn-sm" onclick="showVersionForm('${t.id}')" title="新增版本（换版），已完成的任务也能续版">＋版本</button>
           <button class="btn btn-outline btn-sm" onclick="showAdjustForm('${t.id}')" ${t.status === '已完成' ? 'disabled' : ''}>调整</button>
           <button class="btn btn-outline btn-sm" onclick="completeTask('${t.id}')" ${t.status === '已完成' ? 'disabled' : ''}>完成</button>
           <button class="btn btn-danger btn-sm" onclick="deleteTask('${t.id}')">删除</button>
@@ -2931,6 +3185,7 @@ function showTaskDelays(taskId) {
   let timelineHtml = '<div class="timeline">';
   let segmentBaseline = task.plannedEndDate;
   let accumulatedHours = 0;
+  const blockingWins = getBlockingWindows(task);
 
   merged.forEach(entry => {
     if (entry._completion) {
@@ -2960,7 +3215,12 @@ function showTaskDelays(taskId) {
     }
     const record = entry;
     let tag, desc, extra = '';
-    if (record.type === 'adjust') {
+    if (record.type === 'version') {
+      accumulatedHours = 0;
+      segmentBaseline = record.adjustToDate || task.adjustedEndDate || task.plannedEndDate;
+      tag = `<span style="background:#e7e9fc;color:#3730a3;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">◆ 版本 ${escAttr(record.version || '')}</span>`;
+      desc = `${formatDate(record.date)} · 新版本基线 → ${segmentBaseline}`;
+    } else if (record.type === 'adjust') {
       accumulatedHours = 0;
       segmentBaseline = record.adjustToDate || task.adjustedEndDate || task.plannedEndDate;
       tag = '<span style="background:#d1ecf1;color:#0c5460;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">计划调整</span>';
@@ -2995,10 +3255,16 @@ function showTaskDelays(taskId) {
       tag = '<span style="background:#dcfce7;color:#166534;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">任务完成</span>';
       desc = `${formatDate(record.date)} · 任务完成`;
     } else {
-      accumulatedHours += (record.delayHours || 0);
+      const wasBlocked = inBlockingWindow(record.date, blockingWins);
+      if (!wasBlocked) accumulatedHours += (record.delayHours || 0);
       const workDays = hoursToWorkingDaysOffset(accumulatedHours);
-      tag = '<span style="background:#fff3cd;color:#856404;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">临时事项延期</span>';
-      desc = `${formatDate(record.date)} · 累计 ${accumulatedHours}h → 延期 ${workDays} 个工作日`;
+      if (wasBlocked) {
+        tag = '<span style="background:#fff3cd;color:#856404;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">临时事项延期</span><span class="blocked-out-tag">阻塞期内 · 未计入</span>';
+        desc = `${formatDate(record.date)} · ${record.delayHours || 0}h（处于交付件阻塞期，任务已排到很后面，不计入）`;
+      } else {
+        tag = '<span style="background:#fff3cd;color:#856404;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">临时事项延期</span>';
+        desc = `${formatDate(record.date)} · 累计 ${accumulatedHours}h → 延期 ${workDays} 个工作日`;
+      }
       const tempItem = record.causedByTempItemId ? data.tempItems.find(ti => ti.id === record.causedByTempItemId) : null;
       if (tempItem) {
         extra = `<div class="timeline-desc" style="margin-top:4px; display:flex; align-items:center; gap:8px;">
@@ -3012,16 +3278,21 @@ function showTaskDelays(taskId) {
       dateLine = '';
     } else if (record.type === 'complete') {
       dateLine = `<div class="timeline-desc" style="font-weight:600;">实际完成时间：${formatDate(record.completedAt || record.date)}</div>`;
+    } else if (record.type === 'version') {
+      dateLine = `<div class="timeline-desc" style="font-weight:600;">该版计划完成：${formatDate(record.newEndDate)}</div>`;
     } else {
       dateLine = `<div class="timeline-desc">完成时间变更为：${formatDate(record.newEndDate)}</div>`;
     }
+    const versionBtn = record.type === 'version' && record.version ? `<span style="margin-left:8px;">
+        <button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}','${escAttr(record.version)}')">编辑版本</button>
+      </span>` : '';
     const adjustBtn = record.type === 'adjust' ? `<span style="margin-left:8px;">
         <button class="btn btn-outline btn-sm" onclick="editAdjustRecord('${taskId}','${record.id}')">编辑</button>
       </span>` : '';
     const statusBtn = record.type === 'status' ? `<span style="margin-left:8px;"><button class="btn btn-outline btn-sm" onclick="editStatusRecord('${taskId}','${record.id}')">编辑</button></span>` : '';
     const completeBtn = record.type === 'complete' ? `<span style="margin-left:8px;"><button class="btn btn-outline btn-sm" onclick="editCompleteRecord('${taskId}','${record.id}')">编辑</button> <button class="btn btn-danger btn-sm" onclick="deleteCompleteRecord('${taskId}','${record.id}')">删除</button></span>` : '';
     timelineHtml += `<div class="timeline-item">
-      <div class="timeline-date">${tag}${desc}${adjustBtn}${statusBtn}${completeBtn}</div>
+      <div class="timeline-date">${tag}${desc}${versionBtn}${adjustBtn}${statusBtn}${completeBtn}</div>
       ${dateLine}
       ${record.reason ? `<div class="timeline-desc" style="color:#666;">原因：${record.reason}</div>` : ''}
       ${extra}
@@ -3041,12 +3312,15 @@ function showTaskDelays(taskId) {
     <div class="modal-header">
       <h3>延期记录 - ${task.taskName}</h3>
       <div style="display:flex; gap:8px; align-items:center;">
+        <button class="btn btn-outline btn-sm" onclick="showTaskVersions('${taskId}')" title="查看版本历史">◈ 版本 ${escAttr(task.currentVersion || 'R0')}</button>
         ${task.status === '暂停'
           ? `<button class="btn btn-outline btn-sm" onclick="_pendingDelayModalTaskId='${taskId}'; resumeTask('${taskId}')" style="color:#856404;">▶ 启动任务</button>`
           : `<button class="btn btn-outline btn-sm" onclick="_pendingDelayModalTaskId='${taskId}'; pauseTask('${taskId}')" title="${task.status === '已完成' ? '任务已完成，无需暂停' : '暂停任务：期间不计延期'}" ${task.status === '已完成' ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''}>⏸ 暂停任务</button>`}
         <button class="modal-close" onclick="closeModal()">&times;</button>
       </div>
     </div>
+    ${(task.versions || []).length > 0 ? `<p style="font-size:12px; color:#3730a3; background:#eef2ff; border-radius:6px; padding:6px 10px; margin-bottom:12px;">版本：${(task.versions || []).map(v => `<span class="version-tag" onclick="editTaskVersion('${taskId}','${escAttr(v.version)}')">${escAttr(v.version)}</span>`).join('')}　<button class="btn btn-outline btn-sm" onclick="showVersionForm('${taskId}')">＋新版本</button></p>` : ''}
+    ${blockedNoticeHtml(task)}
     ${task.status === '暂停' ? '<p style="font-size:12px; color:#856404; background:var(--warning-bg); border-radius:6px; padding:8px 10px; margin-bottom:12px;">任务暂停中：不受「影响所有任务」的临时事项 / 交付件更新影响，不记录延期。</p>' : ''}
     ${frozenCount > 0 ? `<p style="font-size:12px; color:#1d4ed8; background:#dbeafe; border-radius:6px; padding:8px 10px; margin-bottom:12px;">任务已完成：<b>${frozenCount}</b> 条晚于完成时间的记录已隐藏（记录仍保留；若完成时间记错，可编辑或删除完成记录自动补回）。</p>` : ''}
     <p style="font-size:13px; color:#666; margin-bottom:12px;">计划完成时间：${formatDate(task.plannedEndDate)} ${task.adjustedEndDate && dOnly(task.adjustedEndDate) !== dOnly(task.plannedEndDate) ? ' → 调整为：' + formatDate(task.adjustedEndDate) : ''}${isDelayed ? ` · 当前完成时间：<span style="color:#dc3545; font-weight:600;">${formatDate(finalEnd)}</span>` : ''}</p>
@@ -3087,7 +3361,15 @@ function showTempForm(tempId, forcePlanned) {
   const isExpected = !!forcePlanned || !!(item && item.status === 'planned');
   _tempFormIsEdit = !!item;
   const title = item ? (isExpected ? '编辑预期事件' : '编辑临时事项') : (isExpected ? '新建预期事件' : '新建临时事项');
-  const incompleteTasks = data.tasks.filter(t => t.status !== '已完成');
+  // 勾选列表 = 未完成任务 ∪ 本事项已关联的任务。
+  // 关键：计划外任务点完成后再补填实操数据时，任务已是「已完成」，若只列未完成，
+  // 该任务无法被勾选 → 保存后 affectedTaskIds 被清空、关联永久丢失，统计/延期里就看不到这条。
+  const linkedIds = new Set([
+    ...(item && item.affectedTaskIds ? item.affectedTaskIds : []),
+    ...(item && item.sourceTaskId ? [item.sourceTaskId] : [])
+  ]);
+  const linkedTasks = data.tasks.filter(t => linkedIds.has(t.id));
+  const incompleteTasks = data.tasks.filter(t => t.status !== '已完成' || linkedIds.has(t.id));
 
   const taskCheckboxes = renderTaskPickerHtml(incompleteTasks, {
     cbClass: 'temp-task-cb',
@@ -3762,6 +4044,8 @@ try {
       const removedTaskIds = oldItem.affectedTaskIds.filter(tid => {
         if (affectedTaskIds.includes(tid)) return false;
         const t = data.tasks.find(x => x.id === tid);
+        // 本事项来源任务即使已完成，也保留其关联记录（撤销完成后要用）
+        if (oldItem.sourceTaskId && t && t.id === oldItem.sourceTaskId) return false;
         return t ? isDelayAffectable(t) : true;
       });
       // 转为预期事件时，清除该事项已生成的全部延期记录
@@ -3774,9 +4058,14 @@ try {
         }
       });
 
+      // 计划外任务的来源任务：即便此刻是「已完成」，补填的实操数据也要写入延期记录。
+      // 完成时间之后的记录会被冻结（不显示、不计入），撤销完成/改回进行中时自动解冻补回——
+      // 否则用户在完成弹窗补填后改回进行中，这条延期记录就永久丢失了。
+      const sourceTaskId = oldItem.sourceTaskId;
+      const canWriteDelay = (task) => !!task && (isDelayAffectable(task) || (sourceTaskId && task.id === sourceTaskId));
       if (status === 'done') affectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
-        if (task && isDelayAffectable(task)) {
+        if (canWriteDelay(task)) {
           let existingRecord = task.delayRecords.find(r => r.causedByTempItemId === tempId);
           if (existingRecord) {
             existingRecord.delayHours = delayHours;
@@ -3905,11 +4194,12 @@ function recalcTaskEndDate(task) {
   let segmentBaseline = task.plannedEndDate;
   let accumulatedHours = 0;
   let currentEnd = segmentBaseline;
+  const blockingWins = getBlockingWindows(task);
 
   sorted.forEach(r => {
     if (r.type === 'status' || r.type === 'complete') return;
-    if (r.type === 'adjust') {
-      // Plan adjustment: reset accumulated hours, switch to new baseline
+    if (r.type === 'adjust' || r.type === 'version') {
+      // Plan adjustment / new version: reset accumulated hours, switch to new baseline
       accumulatedHours = 0;
       segmentBaseline = r.adjustToDate || task.adjustedEndDate || task.plannedEndDate;
       r.newEndDate = segmentBaseline;
@@ -3933,6 +4223,11 @@ function recalcTaskEndDate(task) {
       currentEnd = newEnd;
       return;
     }
+    // 阻塞期内的其它延期不计入：任务已被排到很后面，这段时间的干扰已被覆盖
+    if (inBlockingWindow(r.date, blockingWins)) {
+      r.newEndDate = currentEnd; // 保持当前完成时间不变
+      return;
+    }
     accumulatedHours += (r.delayHours || 0);
     const workDays = hoursToWorkingDaysOffset(accumulatedHours);
     const newEnd = addWorkingDays(segmentBaseline, workDays);
@@ -3942,8 +4237,8 @@ function recalcTaskEndDate(task) {
 
   task.currentEndDate = currentEnd;
 
-  // Sync adjustedEndDate to the last plan adjustment's target date
-  const lastAdjust = [...sorted].reverse().find(r => r.type === 'adjust');
+  // Sync adjustedEndDate to the last plan adjustment / version target date
+  const lastAdjust = [...sorted].reverse().find(r => r.type === 'adjust' || r.type === 'version');
   task.adjustedEndDate = lastAdjust ? (lastAdjust.adjustToDate || lastAdjust.newEndDate) : '';
 
   // Status resolution: an explicit manual status / completion record wins.
