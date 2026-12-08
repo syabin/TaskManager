@@ -39,6 +39,13 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-
 .app-header { background: var(--primary); color: white; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
 .app-header h1 { font-size: 18px; font-weight: 600; }
 .data-status-inline { font-size: 11px; color: #fff; white-space: nowrap; flex-shrink: 0; }
+/* 顶栏页面缩放控件 */
+.zoom-ctl { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.zoom-ctl button { width: 22px; height: 22px; line-height: 20px; padding: 0; border: 1px solid rgba(255,255,255,.45); border-radius: 4px; background: rgba(255,255,255,.12); color: #fff; font-size: 14px; cursor: pointer; }
+.zoom-ctl button:hover { background: rgba(255,255,255,.28); }
+.zoom-ctl button:disabled { opacity: .45; cursor: not-allowed; }
+.zoom-ctl .zoom-val { min-width: 42px; text-align: center; font-size: 11px; color: #fff; white-space: nowrap; cursor: pointer; }
+.zoom-ctl .zoom-val:hover { text-decoration: underline; }
 /* GitHub 自动同步状态（顶栏）：显示最近一次静默上传结果 */
 .header-status-group { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .gh-auto-status { font-size: 11px; color: rgba(255,255,255,.92); white-space: nowrap; flex-shrink: 0; margin-left: 14px; }
@@ -489,6 +496,19 @@ try {
 } catch (e) {
   document.documentElement.classList.add('nav-expanded');
 }
+// 页面缩放：渲染前按当前标签页记住的基准宽度预设 zoom，避免刷新时闪一下
+// 基准存 {标签页: 目标布局宽度}，缩放 = 窗口宽度 / 目标宽度（窗口越窄自动缩得越小）
+try {
+  var _zt = JSON.parse(localStorage.getItem('tm-zoom-targets') || '{}');
+  var _ztab = localStorage.getItem('tm-active-tab') || 'tasks';
+  var _ztw = _zt[_ztab];
+  var _zw = window.outerWidth || (window.screen && window.screen.width) || 1920;
+  if (_ztw > 0 && _zw > 0) {
+    var _zs = Math.max(0.5, Math.min(1.5, _zw / _ztw));
+    _zs = Math.round(_zs * 100) / 100;
+    if (_zs !== 1) document.documentElement.style.zoom = String(_zs);
+  }
+} catch (e) {}
 </script>
 </head>
 <body>
@@ -499,6 +519,11 @@ try {
   <div class="header-status-group">
     <span id="dataStatus" class="data-status-inline"></span>
     <span id="ghAutoStatus" class="gh-auto-status" title=""></span>
+    <span class="zoom-ctl" title="页面缩放：调整后自动按当前窗口宽度记住，换屏幕自动适配；点百分比复位到 100%">
+      <button type="button" id="zoomOutBtn" onclick="zoomStep(-0.05)" title="缩小页面">−</button>
+      <span class="zoom-val" id="zoomVal" onclick="zoomReset()" title="点击复位到 100%">100%</span>
+      <button type="button" id="zoomInBtn" onclick="zoomStep(0.05)" title="放大页面">＋</button>
+    </span>
   </div>
   <button id="undoBtn" class="btn btn-outline" onclick="undoLastAction()" disabled title="撤回上一步操作（所有写操作均可撤回）">↩ 撤回</button>
 </div>
@@ -1487,6 +1512,62 @@ function addWorkingDays(dateStr, workDays) {
   return fmtDateLocal(d);
 }
 
+// ====== 页面自适应缩放 ======
+// 每个标签页独立记住一个「目标布局宽度」（= 窗口宽度 / 当前缩放）。
+// 窗口变窄（换到小屏）时自动按比例缩小，保证表格一行放得下；+/- 微调后即重新记住基准。
+const ZOOM_KEY = 'tm-zoom-targets';
+const ZOOM_MIN = 0.5, ZOOM_MAX = 1.5;
+function zoomLoadTargets() { try { return JSON.parse(localStorage.getItem(ZOOM_KEY) || '{}') || {}; } catch (e) { return {}; } }
+function zoomSaveTargets(t) { try { localStorage.setItem(ZOOM_KEY, JSON.stringify(t)); } catch (e) {} }
+function zoomWinWidth() { return window.outerWidth || (window.screen && window.screen.width) || 1920; }
+function zoomCurrentTab() {
+  const el = document.querySelector('.tab-content.active');
+  return el ? (el.id || '').replace(/^tab-/, '') : 'tasks';
+}
+function zoomGetScale() {
+  const z = parseFloat(document.documentElement.style.zoom || '1');
+  return (isFinite(z) && z > 0) ? z : 1;
+}
+function zoomUpdateUI(scale) {
+  const el = document.getElementById('zoomVal');
+  if (el) el.textContent = Math.round(scale * 100) + '%';
+  const out = document.getElementById('zoomOutBtn'), inn = document.getElementById('zoomInBtn');
+  if (out) out.disabled = scale <= ZOOM_MIN + 0.001;
+  if (inn) inn.disabled = scale >= ZOOM_MAX - 0.001;
+}
+// 按当前标签页基准 + 当前窗口宽度重算缩放
+function applyZoom(tab) {
+  tab = tab || zoomCurrentTab();
+  const targets = zoomLoadTargets();
+  const w = zoomWinWidth();
+  let scale = targets[tab] > 0 ? w / targets[tab] : 1;
+  scale = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(scale * 100) / 100));
+  document.documentElement.style.zoom = scale === 1 ? '' : String(scale);
+  zoomUpdateUI(scale);
+  if (typeof updateNavTop === 'function') updateNavTop();
+}
+function zoomStep(delta) {
+  const tab = zoomCurrentTab();
+  const cur = zoomGetScale();
+  const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round((cur + delta) * 100) / 100));
+  if (Math.abs(next - cur) < 0.001) return;
+  document.documentElement.style.zoom = next === 1 ? '' : String(next);
+  const targets = zoomLoadTargets();
+  if (next === 1) delete targets[tab]; else targets[tab] = Math.round(zoomWinWidth() / next);
+  zoomSaveTargets(targets);
+  zoomUpdateUI(next);
+  if (typeof updateNavTop === 'function') updateNavTop();
+  showToast(`已缩放到 ${Math.round(next * 100)}%，并按当前窗口宽度记住（换屏自动适配）`);
+}
+function zoomReset() {
+  const tab = zoomCurrentTab();
+  const targets = zoomLoadTargets();
+  delete targets[tab];
+  zoomSaveTargets(targets);
+  applyZoom(tab);
+  showToast('已复位为 100%（清除了该标签页的缩放记忆）');
+}
+
 // ====== Tab Switching ======
 const TAB_KEY = 'tm-active-tab';
 const TAB_NAMES = ['tasks', 'delays', 'heatmap', 'review', 'data'];
@@ -1502,6 +1583,8 @@ function switchTab(name) {
   if (name === 'heatmap') renderHeatmap();
   if (name === 'review') renderReview();
   if (name === 'data') { updateDataStatus(); ghLoadConfig(); }
+  // 应用该标签页独立记忆的缩放
+  try { applyZoom(name); } catch (e) {}
 }
 
 // 刷新后恢复上次所在的标签页
@@ -8523,8 +8606,10 @@ async function init() {
     bindProjNavDrag();
     updateNavTop();
     renderProjNav();
-    window.addEventListener('resize', updateNavTop);
+    window.addEventListener('resize', function () { updateNavTop(); try { applyZoom(); } catch (e) {} });
   } catch (e) {}
+  // 初始化页面缩放（首屏已由 head 内联脚本预设，这里同步按钮状态）
+  try { applyZoom(); } catch (e) {}
   // 异步加载官方节假日数据
   await loadHolidaysFromAPI();
   // 恢复存档路径
