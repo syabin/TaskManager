@@ -35,17 +35,12 @@
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { height: 100%; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); scrollbar-gutter: stable; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+/* --zoom-scale 由脚本写入：CSS zoom 会让 100vh 在视觉上缩成 100vh*zoom，这里反向补偿，保证页面始终铺满窗口 */
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); scrollbar-gutter: stable; display: flex; flex-direction: column; height: calc(100vh / var(--zoom-scale, 1)); overflow: hidden; }
 .app-header { background: var(--primary); color: white; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
 .app-header h1 { font-size: 18px; font-weight: 600; }
 .data-status-inline { font-size: 11px; color: #fff; white-space: nowrap; flex-shrink: 0; }
-/* 顶栏页面缩放控件 */
-.zoom-ctl { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.zoom-ctl button { width: 22px; height: 22px; line-height: 20px; padding: 0; border: 1px solid rgba(255,255,255,.45); border-radius: 4px; background: rgba(255,255,255,.12); color: #fff; font-size: 14px; cursor: pointer; }
-.zoom-ctl button:hover { background: rgba(255,255,255,.28); }
-.zoom-ctl button:disabled { opacity: .45; cursor: not-allowed; }
-.zoom-ctl .zoom-val { min-width: 42px; text-align: center; font-size: 11px; color: #fff; white-space: nowrap; cursor: pointer; }
-.zoom-ctl .zoom-val:hover { text-decoration: underline; }
+/* 页面缩放由脚本按内容自动计算，顶栏不再提供手动控件 */
 /* GitHub 自动同步状态（顶栏）：显示最近一次静默上传结果 */
 .header-status-group { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .gh-auto-status { font-size: 11px; color: rgba(255,255,255,.92); white-space: nowrap; flex-shrink: 0; margin-left: 14px; }
@@ -114,29 +109,21 @@ html.nav-collapsed .proj-nav, body.nav-collapsed .proj-nav { transform: translat
 .proj-nav-toggle { font-size: 0; }
 .proj-nav-toggle::before { content: '»'; font-size: 11px; }
 html.nav-expanded .proj-nav-toggle::before, body.nav-expanded .proj-nav-toggle::before { content: '«'; }
-@media (max-width: 900px) {
-  .proj-nav { transform: translateX(-100%); }
-  .proj-nav-toggle { left: 0; }
-  .tab-content { padding-left: 24px; }
-}
-/* 小窗口适配：侧栏改为浮层，不再挤占内容宽度；内容区始终从 24px 起 */
+/* 小窗口：只压缩顶栏/统计区内边距，侧栏保持常驻占位（不自动隐藏，需要时用 ⇥ 按钮手动折叠） */
 @media (max-width: 1100px) {
-  html, body { --nav-w: 0px !important; }
-  .tab-content { padding-left: 24px !important; padding-right: 16px !important; }
-  .proj-nav { box-shadow: 3px 0 16px rgba(0,0,0,.18); }
-  .proj-nav-toggle { left: 0 !important; }
   .tab-bar { padding: 0 16px; }
   .stats-grid-compact { flex-wrap: wrap; gap: 10px 14px; }
   .stats-grid-compact .stat-value { font-size: 15px; }
 }
 /* 极窄窗口：进一步压缩内边距，标题栏允许换行 */
 @media (max-width: 720px) {
-  .tab-content { padding-left: 12px !important; padding-right: 12px !important; }
+  .tab-content { padding-left: calc(var(--nav-w, 250px) + 12px) !important; padding-right: 12px !important; }
   .card-header { flex-wrap: wrap; gap: 8px; }
   #tab-tasks .card, #tab-review .card, #tab-data .card, #tab-heatmap .card { padding: 0 12px 12px; }
   #tab-delays .card { padding: 0 12px; }
   .app-header { padding: 10px 14px; }
   .app-header h1 { font-size: 15px; }
+  .proj-nav { width: 200px; }
 }
 
 .btn { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; transition: all 0.2s; white-space: nowrap; }
@@ -151,7 +138,7 @@ html.nav-expanded .proj-nav-toggle::before, body.nav-expanded .proj-nav-toggle::
 .btn-outline:hover { background: var(--bg-light); }
 
 .card { background: var(--bg-white); border-radius: 8px; margin-bottom: 16px; box-shadow: 0 1px 3px var(--shadow); display: flex; flex-direction: column; overflow: hidden; flex: 1; min-height: 0; }
-/* 数据管理 Tab 卡片按内容自适应高度，不拉伸（消除大片空白） */
+/* 数据管理 Tab：多张卡片按内容高度排列（内容本身就撑满窗口，不额外拉伸以免出现多余滚动条） */
 #tab-data .card { flex: 0 0 auto; }
 /* 任务管理/汇总/数据管理/延期记录 Tab：卡片统一水平内边距 20px，标题、筛选、表格左对齐（延期记录底部为分页条，不留白） */
 #tab-tasks .card, #tab-review .card, #tab-data .card, #tab-heatmap .card { padding: 0 20px 16px; }
@@ -538,6 +525,8 @@ try {
   }
   _zs = Math.max(0.5, Math.min(1.2, Math.round(_zs * 100) / 100));
   if (_zs !== 1) document.documentElement.style.zoom = String(_zs);
+  // 同步缩放系数：body 高度按 100vh / 该系数，避免缩放后页面下方露底
+  if (_zs !== 1) document.documentElement.style.setProperty('--zoom-scale', String(_zs));
 } catch (e) {}
 </script>
 </head>
@@ -549,11 +538,6 @@ try {
   <div class="header-status-group">
     <span id="dataStatus" class="data-status-inline"></span>
     <span id="ghAutoStatus" class="gh-auto-status" title=""></span>
-    <span class="zoom-ctl" id="zoomCtl" title="页面缩放">
-      <button type="button" id="zoomOutBtn" onclick="zoomStep(-0.05)" title="缩小页面">−</button>
-      <span class="zoom-val" id="zoomVal" onclick="zoomReset()" title="点击复位到 100%">100%</span>
-      <button type="button" id="zoomInBtn" onclick="zoomStep(0.05)" title="放大页面">＋</button>
-    </span>
   </div>
   <button id="undoBtn" class="btn btn-outline" onclick="undoLastAction()" disabled title="撤回上一步操作（所有写操作均可撤回）">↩ 撤回</button>
 </div>
@@ -1564,19 +1548,9 @@ function zoomGetScale() {
   return (isFinite(z) && z > 0) ? z : 1;
 }
 function zoomUpdateUI(scale) {
-  const el = document.getElementById('zoomVal');
-  if (el) el.textContent = Math.round(scale * 100) + '%';
-  const out = document.getElementById('zoomOutBtn'), inn = document.getElementById('zoomInBtn');
-  if (out) out.disabled = scale <= ZOOM_MIN + 0.001;
-  if (inn) inn.disabled = scale >= ZOOM_MAX - 0.001;
-  const ctl = document.getElementById('zoomCtl');
-  if (ctl) {
-    const tab = zoomCurrentTab();
-    const auto = zoomManualTabs().indexOf(tab) < 0;
-    ctl.title = auto
-      ? '自动适配：按内容宽度自动缩放。用 −/＋ 可微调（转为手动并记住）；点百分比恢复自动'
-      : '手动缩放：已记住当前窗口。用 −/＋ 继续调整；点百分比恢复自动适配';
-  }
+  // 顶栏不再提供缩放控件；这里只把缩放系数写进 CSS 变量，
+  // 供 body 高度反向补偿（calc(100vh / var(--zoom-scale))），保证页面铺满窗口不露底。
+  try { document.documentElement.style.setProperty('--zoom-scale', String(scale || 1)); } catch (e) {}
 }
 // 测量当前标签页：卡片可用内宽 avail vs 内容所需宽度 need（都在 100% 缩放下测）
 // 表格是 table-layout:fixed + width:100%，会压缩列宽导致按钮/文字换行，
@@ -2107,8 +2081,6 @@ function bindProjNavDrag() {
 function jumpToProject(project) {
   switchTab('tasks');
   setTimeout(function () {
-    // 小窗口下侧栏是浮层，跳转后自动收起，露出内容
-    if (window.innerWidth <= 1100 && !_projNavCollapsed) { _projNavCollapsed = true; _applyProjNavState(); }
     document.querySelectorAll('.proj-nav-item').forEach(x => x.classList.toggle('active', x.dataset.project === project));
     let el = null;
     try { el = document.querySelector('.project-group[data-project="' + CSS.escape(project) + '"]'); } catch (e) {}
@@ -2141,12 +2113,8 @@ function _applyProjNavState() {
 function restoreProjNavState() {
   let saved = '';
   try { saved = localStorage.getItem('tm-nav-collapsed') || ''; } catch (e) {}
-  // 小窗口下侧栏是浮层，默认折叠，避免一进来就盖住内容；大屏沿用用户偏好
-  if (window.innerWidth <= 1100) {
-    _projNavCollapsed = true;
-  } else {
-    _projNavCollapsed = (saved === '1') || document.documentElement.classList.contains('nav-collapsed');
-  }
+  // 只沿用用户手动折叠的偏好，不因窗口变窄自动隐藏
+  _projNavCollapsed = (saved === '1') || document.documentElement.classList.contains('nav-collapsed');
   if (saved === '1') document.documentElement.classList.remove('nav-expanded');
   _applyProjNavState();
 }
@@ -8778,10 +8746,6 @@ async function init() {
     renderProjNav();
     window.addEventListener('resize', function () {
       updateNavTop();
-      // 窗口缩到小屏时自动折叠侧栏（浮层不占位），避免盖住内容
-      try {
-        if (window.innerWidth <= 1100 && !_projNavCollapsed) { _projNavCollapsed = true; _applyProjNavState(); }
-      } catch (e) {}
       // 拖动窗口重算缩放：rAF 合并，避免连续测量卡顿
       try { scheduleAutoZoom(); } catch (e) {}
     });
