@@ -846,6 +846,11 @@ function saveData(data) {
   } catch (e) {}
   localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   updateDataStatus();
+  // 数据变更后按最新的事项开始时间/处理时长重新分摊趋势图（首日容量取决于开始时间）
+  try {
+    var _hmTab = document.getElementById('tab-heatmap');
+    if (_hmTab && _hmTab.classList.contains('active')) renderHeatmap();
+  } catch (e) {}
   // GitHub 自动静默同步：调度一次（连续编辑会合并，见 scheduleGhAutoSync）
   try { scheduleGhAutoSync(); } catch (e) {}
 }
