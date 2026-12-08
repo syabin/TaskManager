@@ -2190,6 +2190,37 @@ function repairLostUnplannedLinks() {
   openModal(html);
 }
 
+// 从任务列表的「计划外」标签跳到对应的临时事项编辑窗口。
+// 若旧版本缺陷导致预期事项丢失，直接给出重建入口，逐个核对时不用再跑批量修复。
+function openUnplannedItemFromTask(taskId) {
+  const data = loadData();
+  const item = (data.tempItems || []).find(it => it.sourceTaskId === taskId);
+  if (item) { showTempForm(item.id); return; }
+  const task = data.tasks.find(t => t.id === taskId);
+  const html = `
+    <div class="modal-header"><h3>未找到关联的临时事项</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div style="font-size:13px; line-height:1.9;">
+      <p>任务「${escAttr(task ? task.taskName : '')}」标了「计划外」，但没有找到对应的临时事项。</p>
+      <p style="color:var(--text-muted);">这通常是旧版本缺陷导致关联丢失。可立即重建一条预期事项（时长留空，之后打开补填即可）。</p>
+    </div>
+    <div style="text-align:right; margin-top:16px;">
+      <button class="btn btn-outline" onclick="closeModal()" style="margin-right:8px;">取消</button>
+      <button class="btn btn-primary" onclick="rebuildUnplannedItemFromTask('${taskId}')">重建并打开</button>
+    </div>`;
+  openModal(html);
+}
+
+function rebuildUnplannedItemFromTask(taskId) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  if (!task) { showToast('任务不存在', 'error'); return; }
+  const item = ensureUnplannedExpectedItem(data, task);
+  saveData(data);
+  closeModal();
+  showToast('已重建预期临时事项，请补填实操时长');
+  showTempForm(item.id);
+}
+
 // 从临时事项的「计划外」标签跳到对应的待办任务
 function jumpToTaskFromTemp(itemId) {
   const data = loadData();
@@ -3111,7 +3142,7 @@ function renderTasks() {
       const hasDelay = t.currentEndDate !== (t.adjustedEndDate || t.plannedEndDate);
       const nameCell = isEditing
         ? `<td class="task-name-cell"><input type="text" class="plan-inline-input" id="planName_${t.id}" value="${escAttr(t.taskName)}" title="${escAttr(t.taskName)}"></td>`
-        : `<td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${(t.versions || []).length > 1 ? `<span class="version-tag" title="点击查看版本历史" onclick="showTaskVersions('${t.id}')">${escAttr(t.currentVersion || 'R0')}</span>` : ''}${t.unplanned ? '<span class="unplanned-tag" title="计划外任务：已生成对应的预期临时事项">计划外</span>' : ''}</td>`;
+        : `<td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${(t.versions || []).length > 1 ? `<span class="version-tag" title="点击查看版本历史" onclick="showTaskVersions('${t.id}')">${escAttr(t.currentVersion || 'R0')}</span>` : ''}${t.unplanned ? `<span class="unplanned-tag clickable" title="点击打开对应的临时事项" onclick="openUnplannedItemFromTask('${t.id}')">计划外</span>` : ''}</td>`;
       const startCell = isEditing
         ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planStart_${t.id}" value="${dOnly(t.startDate)}"></td>`
         : `<td class="date-cell" title="${formatDate(t.startDate)}">${formatDate(t.startDate)}</td>`;
