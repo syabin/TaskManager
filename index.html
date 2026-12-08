@@ -3134,13 +3134,17 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
     marked = true;
   }
   if (!marked) {
+    // 已有同版本事项时先记下，避免重复保存把用户后来填的实操数据/完成状态覆盖回去
+    const existed = (data.tempItems || []).some(it => it.sourceTaskId === task.id && (it.version || 'R0') === verNo);
     const copy = ensureUnplannedExpectedItem(data, task, verNo, eventDate);
     // 多个已完成任务被同一条事件影响时，每个任务都要有一条自己的「计划外」记录：
-    // 一律生成普通临时事项（交付件更新也走这里，不把交付件本身改成计划外），
-    // 并继承本次延期的实操数据（状态 / 时长 / 日期），而不是留一条时长为 0 的空预期事项。
+    // 一律生成普通临时事项（交付件更新也走这里，不把交付件本身改成计划外）。
+    // 这条事项代表新版本要做的返工，此刻还没开工 —— 因此固定标为「预计事项」，
+    // 只继承本次事件的预计处理时间与预计处理时长，不继承「已完成」状态。
     const tpl = template || item;
-    if (tpl || durationHours > 0) {
-      copy.status = eventStatus || (tpl && tpl.status) || 'done';
+    const untouched = !existed || (copy.status === 'planned' && !Number(copy.durationValue));
+    if (untouched && (tpl || durationHours > 0)) {
+      copy.status = 'planned';
       copy.durationValue = Number((tpl && tpl.durationValue) || (tpl ? 0 : durationHours)) || Number(durationHours) || 0;
       copy.durationUnit = (tpl && tpl.durationUnit) || 'h';
       copy.date = eventDate || (tpl && tpl.date) || copy.date;
