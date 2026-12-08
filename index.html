@@ -728,6 +728,10 @@ try {
       <button class="btn btn-outline" onclick="exportExcel()">导出 Excel</button>
       <span style="font-size:12px; color:var(--text-muted);">导出为 .xlsx，包含「待办任务 / 临时事项 / 交付件更新」三个工作表</span>
     </div>
+    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:12px;">
+      <button class="btn btn-outline" onclick="repairLostUnplannedLinks()" title="旧版本在计划外任务完成后补填临时事项时可能丢失关联与延期记录，此功能按来源任务重建，不删除原有数据">🔧 修复历史计划外关联</button>
+      <span style="font-size:12px; color:var(--text-muted);">找回旧版本丢失的「计划外」任务关联与延期统计，修复后可用顶部「↩ 撤回」还原</span>
+    </div>
     <div style="margin-top:16px; font-size:13px; color:#666;">
       <p>当前数据量：<span id="dataCount"></span></p>
     </div>
@@ -2089,6 +2093,84 @@ function clearUnplannedExpectedItem(data, task) {
       it.unplannedAdjusted = true;
     }
   });
+}
+
+// ====== 历史计划外数据修复 ======
+// 旧版本缺陷：计划外任务完成后再编辑其临时事项时，来源任务不在可勾选列表里，
+// 保存后 affectedTaskIds 被清空、延期记录也不会写入，统计里就看不到这条。
+// 这里按 sourceTaskId / [计划外] 描述找回来源任务，重建关联与延期记录（不删任何原有数据）。
+function findUnplannedSourceTask(data, item) {
+  if (item.sourceTaskId) {
+    const t = data.tasks.find(x => x.id === item.sourceTaskId);
+    if (t) return t;
+  }
+  const desc = (item.description || '').trim();
+  if (!/^\[计划外\]/.test(desc)) return null;
+  // 描述格式：[计划外] 项目号 [项目名] 任务名 —— 用末尾若干段精确匹配任务名
+  const parts = desc.replace(/^\[计划外\]\s*/, '').split(/\s+/).filter(Boolean);
+  for (let n = Math.min(3, parts.length); n >= 1; n--) {
+    const name = parts.slice(-n).join(' ');
+    const hit = data.tasks.find(t => (t.taskName || '').trim() === name);
+    if (hit) return hit;
+  }
+  return data.tasks.find(t => (t.taskName || '').trim() && desc.includes(t.taskName.trim())) || null;
+}
+
+function repairLostUnplannedLinks() {
+  const data = loadData();
+  let relinked = 0, recordsAdded = 0;
+  const issues = [];
+  const changedTaskIds = new Set();
+  (data.tempItems || []).forEach(item => {
+    const suspected = item.unplanned === true || !!item.sourceTaskId || /^\[计划外\]/.test((item.description || '').trim());
+    if (!suspected) return;
+    const task = findUnplannedSourceTask(data, item);
+    if (!task) { issues.push(item.description || '(无描述)'); return; }
+    let changed = false;
+    item.affectedTaskIds = item.affectedTaskIds || [];
+    if (!item.affectedTaskIds.includes(task.id)) {
+      item.affectedTaskIds.push(task.id);
+      relinked++;
+      changed = true;
+    }
+    if (!item.sourceTaskId) { item.sourceTaskId = task.id; changed = true; }
+    if (item.status === 'done' && (item.durationValue || 0) > 0) {
+      const has = (task.delayRecords || []).some(r => r.causedByTempItemId === item.id);
+      if (!has) {
+        const delayHours = item.durationUnit === 'd' ? item.durationValue * 8 : item.durationValue;
+        task.delayRecords.push({
+          id: genId(),
+          date: item.date,
+          delayHours,
+          newEndDate: '',
+          causedByTempItemId: item.id,
+          reason: item.description,
+          createdAt: item.createdAt || new Date().toISOString()
+        });
+        recordsAdded++;
+        changedTaskIds.add(task.id);
+        changed = true;
+      }
+    }
+    if (changed) item.repairedAt = new Date().toISOString();
+  });
+  changedTaskIds.forEach(tid => {
+    const t = data.tasks.find(x => x.id === tid);
+    if (!t) return;
+    syncCompletionFrozenRecords(t);
+    recalcTaskEndDate(t);
+  });
+  if (relinked || recordsAdded) saveData(data);
+  const html = `
+    <div class="modal-header"><h3>计划外数据修复结果</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div style="font-size:13px; line-height:1.9;">
+      <p>✅ 重建任务关联：<b>${relinked}</b> 条</p>
+      <p>✅ 补写延期记录：<b>${recordsAdded}</b> 条</p>
+      ${issues.length ? `<p>⚠ 未能自动定位来源任务：<b>${issues.length}</b> 条（请手动核对）</p><ul style="max-height:180px; overflow:auto;">${issues.map(s => `<li>${escAttr(s)}</li>`).join('')}</ul>` : ''}
+      ${(relinked || recordsAdded) ? '<p style="color:var(--text-muted);">注：已完成任务中晚于完成时间的记录会被冻结（不显示、不计入），属正常规则；如需计入，请撤销完成或把完成时间改到记录之后。修复后可用顶部「↩ 撤回」还原。</p>' : '<p>没有发现需要修复的数据，计划外关联完整。</p>'}
+    </div>
+    <div style="text-align:right; margin-top:16px;"><button class="btn btn-primary" onclick="closeModal()">知道了</button></div>`;
+  openModal(html);
 }
 
 // 从临时事项的「计划外」标签跳到对应的待办任务
