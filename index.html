@@ -3257,18 +3257,18 @@ function renderTasks() {
         : `<td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${(t.versions || []).length > 1 ? `<span class="version-tag" title="点击查看版本历史" onclick="showTaskVersions('${t.id}')">${escAttr(t.currentVersion || 'R0')}</span>` : ''}${t.unplanned ? `<span class="unplanned-tag clickable" title="点击打开对应的临时事项" onclick="openUnplannedItemFromTask('${t.id}')">计划外</span>` : ''}</td>`;
       const startCell = isEditing
         ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planStart_${t.id}" value="${dOnly(t.startDate)}"></td>`
-        : `<td class="date-cell" title="${formatDate(t.startDate)}">${formatDate(t.startDate)}</td>`;
+        : `<td class="date-cell" title="${dOnly(t.startDate)}">${dOnly(t.startDate) || '-'}</td>`;
       const endCell = isEditing
         ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planEnd_${t.id}" value="${dOnly(t.plannedEndDate)}"></td>`
-        : `<td class="date-cell" title="${formatDate(t.plannedEndDate)}">${formatDate(t.plannedEndDate)}</td>`;
+        : `<td class="date-cell" title="${dOnly(t.plannedEndDate)}">${dOnly(t.plannedEndDate) || '-'}</td>`;
       html += `<tr data-task-id="${t.id}">
         <td>${t.projectName}</td>
         <td class="project-name-cell" title="${t.projectTitle || ''}">${t.projectTitle || '-'}</td>
         ${nameCell}
         ${startCell}
         ${endCell}
-        <td class="date-cell" style="${t.adjustedEndDate ? 'color:#f59e0b; font-weight:500;' : ''}" title="${t.adjustedEndDate ? formatDate(t.adjustedEndDate) : ''}">${t.adjustedEndDate ? formatDate(t.adjustedEndDate) : '-'}</td>
-        <td class="date-cell" style="${hasDelay ? 'color:#dc3545; font-weight:500;' : ''}" title="${formatDate(t.currentEndDate)}">${formatDate(t.currentEndDate)}</td>
+        <td class="date-cell" style="${t.adjustedEndDate ? 'color:#f59e0b; font-weight:500;' : ''}" title="${dOnly(t.adjustedEndDate) || ''}">${t.adjustedEndDate ? dOnly(t.adjustedEndDate) : '-'}</td>
+        <td class="date-cell" style="${hasDelay ? 'color:#dc3545; font-weight:500;' : ''}" title="${dOnly(t.currentEndDate)}">${dOnly(t.currentEndDate) || '-'}</td>
         <td><span class="status-badge status-${t.status === '未开始' ? 'not-started' : t.status === '进行中' ? 'in-progress' : t.status === '已完成' ? 'completed' : t.status === '暂停' ? 'paused' : 'delayed'}">${t.status}</span></td>
         <td>${(activeRecs.length > 0 || pauseCount > 0) ? `<span class="delay-link" onclick="showTaskDelays('${t.id}')">${delayLabel}</span>` : '-'}</td>
         <td>
@@ -6087,9 +6087,9 @@ function renderReview() {
       <td>${t.projectName}</td>
       <td class="project-name-cell" title="${t.projectTitle || ''}">${t.projectTitle || '-'}</td>
       <td class="task-name-cell" title="${t.taskName}">${t.taskName}</td>
-      <td class="date-cell" title="${formatDate(t.plannedEndDate)}">${formatDate(t.plannedEndDate)}</td>
-      <td class="date-cell" style="${t.adjustedEndDate ? 'color:#f59e0b; font-weight:500;' : ''}" title="${t.adjustedEndDate ? formatDate(t.adjustedEndDate) : ''}">${t.adjustedEndDate ? formatDate(t.adjustedEndDate) : '-'}</td>
-      <td class="date-cell" title="${formatDate(t.currentEndDate)}">${formatDate(t.currentEndDate)}</td>
+      <td class="date-cell" title="${dOnly(t.plannedEndDate)}">${dOnly(t.plannedEndDate) || '-'}</td>
+      <td class="date-cell" style="${t.adjustedEndDate ? 'color:#f59e0b; font-weight:500;' : ''}" title="${dOnly(t.adjustedEndDate) || ''}">${t.adjustedEndDate ? dOnly(t.adjustedEndDate) : '-'}</td>
+      <td class="date-cell" title="${dOnly(t.currentEndDate)}">${dOnly(t.currentEndDate) || '-'}</td>
       <td><span class="status-badge status-${t.status === '未开始' ? 'not-started' : t.status === '进行中' ? 'in-progress' : t.status === '已完成' ? 'completed' : t.status === '暂停' ? 'paused' : 'delayed'}">${t.status}</span></td>
       <td>${delayCell}</td>
       <td style="text-align:center;">${row.adjustCount > 0 ? row.adjustCount : '-'}</td>
