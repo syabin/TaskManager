@@ -318,7 +318,8 @@ tr.task-row-flash > td { animation: taskRowFlash 1.6s ease; }
 .task-picker-tools { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
 .task-picker-search { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; outline: none; background: var(--bg-white); color: var(--text); }
 .task-picker-search:focus { border-color: var(--primary); }
-.task-picker-project { width: 150px; padding: 6px 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; outline: none; background: var(--bg-white); color: var(--text); }
+.task-picker-project { width: 150px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; outline: none; background: var(--bg-white); color: var(--text); }
+.task-picker-project:focus { border-color: var(--primary); }
 .task-picker-count { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 .task-picker .checkbox-group label .tp-project { color: var(--text-secondary); }
 .task-picker-empty { padding: 10px 8px; font-size: 12px; color: var(--text-muted); text-align: center; }
@@ -1463,6 +1464,15 @@ function spreadHoursIntoWorkdays(dateStr, hours) {
   return out.map((s, i) => Object.assign(s, { total, part: i + 1, parts: out.length }));
 }
 
+// 由「事件日期 + 处理时长」按工作日分摊算出完成日期（取分摊的末日）。
+// 用于自动升版时把新版本的计划完成时间定在「计划外事项的预计处理时间 + 处理时长」上，
+// 而不是沿用任务旧的当前完成时间。时长为 0 时完成日期即事件日期当天。
+function eventEndDate(dateStr, hours) {
+  const segs = spreadHoursIntoWorkdays(dateStr, hours || 0);
+  if (segs.length) return segs[segs.length - 1].date;
+  return dOnly(dateStr) || '';
+}
+
 // Add working days to a date (skipping weekends and holidays)
 // Accepts YYYY-MM-DD or YYYY-MM-DDTHH:mm; only the date part is used.
 function addWorkingDays(dateStr, workDays) {
@@ -2056,10 +2066,12 @@ function projectSuggestKeydown(e) {
 }
 
 // 计划外任务 → 生成 / 更新其对应的「预期临时事项」（status='planned'，实操后再填时长）
-function ensureUnplannedExpectedItem(data, task, version) {
+// eventDate：本次事件的预计处理时间；有则用它是事项日期（交付件的开始处理日期 / 临时事项的事项日期），
+// 没有（如手动勾选计划外、现场重建）才退回任务开始时间。
+function ensureUnplannedExpectedItem(data, task, version, eventDate) {
   // 描述格式：[计划外] 项目号 项目名称 任务名称（各段一律用空格分隔，项目名称为空时省略该段）
   const desc = `[计划外] ${task.projectName} ${task.projectTitle ? task.projectTitle + ' ' : ''}${task.taskName}`;
-  const day = task.startDate ? dOnly(task.startDate) : dOnly(nowLocalDT());
+  const day = eventDate || (task.startDate ? dOnly(task.startDate) : dOnly(nowLocalDT()));
   const ver = version || task.currentVersion || 'R0';
   // 按 任务+版本 定位，不同版本的计划外预期事项互不覆盖；
   // 仅 R0 时回退匹配老数据里没有 version 字段的事项（不能回退到别的版本）
@@ -2869,13 +2881,14 @@ function nextVersionLabel(task) {
   return 'R' + (max + 1);
 }
 
-// 临时事项指定了已完成任务 → 自动开一个新版本承接本次延期。
-// 这样延期记录按版本分组时归属清晰，也不会写进已完成后的冻结区。
-function autoNewVersionForTask(data, task, date, reason, item) {
+// 临时事项/交付件指定了已完成任务 → 自动开一个新版本承接本次延期。
+// 新版本的计划完成时间 = 对应计划外事项的「预计处理时间 + 处理时长」按工作日分摊算出，
+// 不再沿用任务旧的当前完成时间。
+function autoNewVersionForTask(data, task, eventDate, durationHours, reason, item) {
   if (!task || task.status !== '已完成') return '';
   const verNo = nextVersionLabel(task);
-  const verDate = date || nowLocalDT();
-  const endBase = task.currentEndDate || task.plannedEndDate;
+  const verDate = eventDate || nowLocalDT();
+  const endBase = eventEndDate(eventDate, durationHours) || task.currentEndDate || task.plannedEndDate;
   const label = reason ? ('延期触发：' + reason) : '延期触发自动开版';
   task.versions = task.versions || [];
   const cur = task.versions[task.versions.length - 1];
@@ -2896,9 +2909,11 @@ function autoNewVersionForTask(data, task, date, reason, item) {
     item.unplanned = true;
     item.unplannedAdjusted = false;
     item.version = verNo;
+    // 事项日期继承本次事件的预计处理时间（交付件有自己的日期语义，不改其 date）
+    if (eventDate && !(item.processStartDate !== undefined)) item.date = eventDate;
     marked = true;
   }
-  if (!marked) ensureUnplannedExpectedItem(data, task, verNo);
+  if (!marked) ensureUnplannedExpectedItem(data, task, verNo, eventDate);
   // 撤销完成、解冻此前的记录，让本次延期能正常计入
   task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
   delete task.completedAt;
@@ -3290,13 +3305,7 @@ function renderTaskPickerHtml(tasks, opts) {
   const noTaskHint = '<p style="color:var(--text-muted); font-size:13px; padding:8px;">暂无可选任务</p>';
   if (!tasks || tasks.length === 0) return noTaskHint;
 
-  // 项目下拉选项：按项目号去重，带上项目名称
-  const projMap = {};
-  tasks.forEach(t => { if (!projMap[t.projectName]) projMap[t.projectName] = t.projectTitle || ''; });
-  const projOptions = Object.keys(projMap).sort().map(pn =>
-    `<option value="${escAttr(pn)}">${escAttr(pn + (projMap[pn] ? ' ' + projMap[pn] : ''))}</option>`
-  ).join('');
-
+  // 行上带 data-project（项目号 + 项目名称），供「项目搜索」输入框只按这两项过滤
   const rows = tasks.map(t => {
     const done = t.status === '已完成';
     // allowDone 只放开「已完成」；暂停/未开始仍不参与顺延
@@ -3309,7 +3318,8 @@ function renderTaskPickerHtml(tasks, opts) {
       : (allowDone && done ? '选中该已完成任务后，保存时会自动新增一个版本承接本次延期' : '');
     const titleHtml = t.projectTitle ? `<span class="tp-project">${escAttr(t.projectTitle)}</span> ` : '';
     const searchText = [t.projectName, t.projectTitle, t.taskName, note].filter(Boolean).join(' ');
-    return `<label${disabled ? ` style="opacity:.55;" title="${escAttr(title)}"` : (title ? ` title="${escAttr(title)}"` : '')} data-pn="${escAttr(t.projectName || '')}" data-search="${escAttr(searchText.toLowerCase())}">` +
+    const projectText = [t.projectName, t.projectTitle].filter(Boolean).join(' ');
+    return `<label${disabled ? ` style="opacity:.55;" title="${escAttr(title)}"` : (title ? ` title="${escAttr(title)}"` : '')} data-pn="${escAttr(t.projectName || '')}" data-project="${escAttr(projectText.toLowerCase())}" data-search="${escAttr(searchText.toLowerCase())}">` +
       `<input type="checkbox" value="${escAttr(t.id)}" class="${cbClass}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}>` +
       `[${escAttr(t.projectName || '')}] ${titleHtml}${escAttr(t.taskName || '')}${note ? `（${escAttr(note)}）` : ''}</label>`;
   }).join('');
@@ -3317,7 +3327,7 @@ function renderTaskPickerHtml(tasks, opts) {
   return `<div class="task-picker" id="tp-${pid}">` +
     `<div class="task-picker-tools">` +
       `<input type="text" class="task-picker-search" id="tp-search-${pid}" placeholder="搜索项目号 / 项目名称 / 任务名称…" oninput="filterTaskPicker('${pid}')">` +
-      `<select class="task-picker-project" id="tp-proj-${pid}" onchange="filterTaskPicker('${pid}')"><option value="">全部项目</option>${projOptions}</select>` +
+      `<input type="text" class="task-picker-project" id="tp-proj-${pid}" placeholder="项目号 / 项目名称" oninput="filterTaskPicker('${pid}')">` +
       `<span class="task-picker-count"></span>` +
     `</div>` +
     `<div class="checkbox-group">${rows}</div>` +
@@ -3332,13 +3342,13 @@ function filterTaskPicker(pid) {
   const searchEl = document.getElementById('tp-search-' + pid);
   const projEl = document.getElementById('tp-proj-' + pid);
   const q = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
-  const proj = projEl ? projEl.value : '';
+  const proj = projEl ? (projEl.value || '').trim().toLowerCase() : '';
   const labels = wrap.querySelectorAll('.checkbox-group label');
   let shown = 0;
   labels.forEach(l => {
     const hay = l.getAttribute('data-search') || '';
-    const pn = l.getAttribute('data-pn') || '';
-    const ok = (!q || hay.indexOf(q) >= 0) && (!proj || pn === proj);
+    const projectText = l.getAttribute('data-project') || '';
+    const ok = (!q || hay.indexOf(q) >= 0) && (!proj || projectText.indexOf(proj) >= 0);
     l.style.display = ok ? '' : 'none';
     if (ok) shown++;
   });
@@ -4346,8 +4356,8 @@ try {
       if (status === 'done') affectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
         if (!task) return;
-        // 已完成任务被指定 → 自动开新版本承接本次延期，记录归入新版本
-        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description, oldItem);
+        // 已完成任务被指定 → 自动开新版本承接本次延期；新版本计划完成时间按「事项日期 + 时长」算
+        if (task.status === '已完成') autoNewVersionForTask(data, task, date, delayHours, description, oldItem);
         const canWriteDelay = isDelayAffectable(task) || (sourceTaskId && task.id === sourceTaskId);
         if (canWriteDelay) {
           let existingRecord = task.delayRecords.find(r => r.causedByTempItemId === tempId);
@@ -4418,8 +4428,8 @@ try {
       affectedTaskIds.forEach(tid => {
         const task = data.tasks.find(t => t.id === tid);
         if (!task) return;
-        // 已完成任务被指定 → 自动开新版本承接本次延期，记录归入新版本
-        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description, newItem);
+        // 已完成任务被指定 → 自动开新版本承接本次延期；新版本计划完成时间按「事项日期 + 时长」算
+        if (task.status === '已完成') autoNewVersionForTask(data, task, date, delayHours, description, newItem);
         if (isDelayAffectable(task)) {
           task.delayRecords.push({
             id: genId(),
@@ -5135,10 +5145,11 @@ try {
   const allAffectedTaskIds = Array.from(new Set([...blockAffectedTaskIds, ...processAffectedTaskIds]));
 
   function applyDeliveryRecordsToTask(task, itemId, createdAt, item) {
-    // 与临时事项一致：已完成任务被指定 → 自动开新版本（标为计划外）承接延期
+    // 与临时事项一致：已完成任务被指定 → 自动开新版本（标为计划外）承接延期。
+    // 新版本计划完成时间 = 开始处理日期 + 处理时长；预计处理时间取开始处理日期，没有则用交付件日期。
     if (task.status === '已完成') {
-      const recDate = blockAffectedTaskIds.includes(task.id) ? deliveryDate : processStartDate;
-      autoNewVersionForTask(data, task, recDate || deliveryDate, description, item);
+      const eventDate = processStartDate || deliveryDate;
+      autoNewVersionForTask(data, task, eventDate, processHours, description, item);
     }
     // 不参与延期的任务（未开始 / 暂停）：不动其记录
     if (!isDelayAffectable(task)) return;
