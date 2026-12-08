@@ -315,9 +315,8 @@ tr:hover { background: var(--bg-light); }
 .version-node-title { font-weight: 600; color: #3730a3; }
 .version-node-meta { font-size: 12px; color: #666; margin-top: 3px; }
 .blocked-out-tag { display:inline-block; background:#f1f5f9; color:#64748b; border:1px solid #e2e8f0; border-radius:4px; padding:0 5px; font-size:11px; margin-left:6px; }
-/* 说明列：文字与「计划外 / 计划已调整」标签同一行内联，标签紧跟文字末尾（由文字长度决定位置，不会被挤到列最右），
-   文字过长时先省略号截断，标签始终可见、不会被换行压住 */
-.delay-desc { display: inline-block; max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+/* 说明列：宽度收窄到原来一半，文字超过宽度自动换行，「计划外 / 计划已调整」标签紧随文字末尾 */
+.delay-desc { display: inline; white-space: normal; word-break: break-word; overflow-wrap: break-word; vertical-align: middle; }
 tr.task-row-flash > td { animation: taskRowFlash 1.6s ease; }
 @keyframes taskRowFlash {
   0%, 60% { background: #fff3cd; }
@@ -5799,7 +5798,7 @@ function renderDelayItems() {
     info.textContent = `第 ${currentPage} / ${totalPages} 页，共 ${combined.length} 条`;
   }
 
-  let html = '<table><thead><tr><th>类型</th><th>日期</th><th>记录ID</th><th>时长/处理</th><th style="min-width:440px;">说明</th><th style="width:130px;">导致延期</th><th>影响任务</th><th>附件</th><th>操作</th></tr></thead><tbody>';
+  let html = '<table><thead><tr><th>类型</th><th>日期</th><th>记录ID</th><th>时长/处理</th><th style="width:220px; min-width:200px;">说明</th><th style="width:130px;">导致延期</th><th>影响任务</th><th>附件</th><th>操作</th></tr></thead><tbody>';
   pageItems.forEach(item => {
     const isDelivery = item._src === 'delivery';
     const plannedItem = item.status === 'planned';
@@ -5884,10 +5883,10 @@ function renderDelayItems() {
 
     html += `<tr>
       <td><span class="type-tag ${typeClass}">${typeLabel}</span></td>
-      <td>${formatDate(isDelivery ? getDeliveryStatDate(item) : item.date)}</td>
+      <td style="white-space:nowrap;">${formatDate(isDelivery ? getDeliveryStatDate(item) : item.date)}</td>
       <td><code style="font-size:11px; background:var(--bg-light); padding:1px 4px; border-radius:3px; cursor:pointer;" title="${dispId}" onclick="${copyFn}">${dispIdShort}</code></td>
       <td>${durationDisplay}</td>
-      <td title="${escAttr(item.description || '')}" style="max-width:560px;"><span class="delay-desc">${escAttr(item.description || '')}</span>${item.unplanned ? `<span class="unplanned-tag clickable" onclick="jumpToTaskFromTemp('${item.id}')" title="点击跳转到对应的待办任务">计划外</span>` : (item.unplannedAdjusted ? `<span class="unplanned-tag adjusted clickable" onclick="jumpToTaskFromTemp('${item.id}')" title="曾标记为计划外，现已取消勾选；点击仍可跳转到对应任务">计划已调整</span>` : '')}</td>
+      <td title="${escAttr(item.description || '')}" style="width:220px; max-width:240px; white-space:normal; vertical-align:top;"><span class="delay-desc">${escAttr(item.description || '')}</span>${item.unplanned ? `<span class="unplanned-tag clickable" onclick="jumpToTaskFromTemp('${item.id}')" title="点击跳转到对应的待办任务">计划外</span>` : (item.unplannedAdjusted ? `<span class="unplanned-tag adjusted clickable" onclick="jumpToTaskFromTemp('${item.id}')" title="曾标记为计划外，现已取消勾选；点击仍可跳转到对应任务">计划已调整</span>` : '')}</td>
       <td>${delayDisplay}</td>
       <td style="max-width:300px;">${affectedCell}</td>
       <td>${attachCell}</td>
