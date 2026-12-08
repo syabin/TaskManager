@@ -2866,7 +2866,7 @@ function nextVersionLabel(task) {
 
 // 临时事项指定了已完成任务 → 自动开一个新版本承接本次延期。
 // 这样延期记录按版本分组时归属清晰，也不会写进已完成后的冻结区。
-function autoNewVersionForTask(data, task, date, reason) {
+function autoNewVersionForTask(data, task, date, reason, item) {
   if (!task || task.status !== '已完成') return '';
   const verNo = nextVersionLabel(task);
   const verDate = date || nowLocalDT();
@@ -2875,12 +2875,25 @@ function autoNewVersionForTask(data, task, date, reason) {
   task.versions = task.versions || [];
   const cur = task.versions[task.versions.length - 1];
   if (cur) cur.closedAt = verDate;
+  // 已完成任务被延期 = 计划外工作：新版本自动标为计划外
   task.versions.push({
     version: verNo, reason: label, trigger: 'delay', date: verDate,
-    plannedEndDate: endBase, unplanned: task.unplanned === true, createdAt: nowLocalDT()
+    plannedEndDate: endBase, unplanned: true, unplannedAdjusted: false, createdAt: nowLocalDT()
   });
   task.currentVersion = verNo;
   task.plannedEndDate = endBase;
+  task.unplanned = true;
+  // 对应的计划外临时事项：优先把触发本次延期的那条事项归到新版本，避免重复生成空事项；
+  // 一条事项同时指定多个已完成任务时，只有第一个任务能认领，其余任务各自新建预期事项。
+  let marked = false;
+  if (item && (!item.sourceTaskId || item.sourceTaskId === task.id)) {
+    item.sourceTaskId = task.id;
+    item.unplanned = true;
+    item.unplannedAdjusted = false;
+    item.version = verNo;
+    marked = true;
+  }
+  if (!marked) ensureUnplannedExpectedItem(data, task, verNo);
   // 撤销完成、解冻此前的记录，让本次延期能正常计入
   task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
   delete task.completedAt;
@@ -4308,7 +4321,7 @@ try {
         const task = data.tasks.find(t => t.id === tid);
         if (!task) return;
         // 已完成任务被指定 → 自动开新版本承接本次延期，记录归入新版本
-        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description);
+        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description, oldItem);
         const canWriteDelay = isDelayAffectable(task) || (sourceTaskId && task.id === sourceTaskId);
         if (canWriteDelay) {
           let existingRecord = task.delayRecords.find(r => r.causedByTempItemId === tempId);
@@ -4380,7 +4393,7 @@ try {
         const task = data.tasks.find(t => t.id === tid);
         if (!task) return;
         // 已完成任务被指定 → 自动开新版本承接本次延期，记录归入新版本
-        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description);
+        if (task.status === '已完成') autoNewVersionForTask(data, task, date, description, newItem);
         if (isDelayAffectable(task)) {
           task.delayRecords.push({
             id: genId(),
