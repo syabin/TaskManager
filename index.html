@@ -729,8 +729,8 @@ try {
       <span style="font-size:12px; color:var(--text-muted);">导出为 .xlsx，包含「待办任务 / 临时事项 / 交付件更新」三个工作表</span>
     </div>
     <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:12px;">
-      <button class="btn btn-outline" onclick="repairLostUnplannedLinks()" title="旧版本在计划外任务完成后补填临时事项时可能丢失关联与延期记录，此功能按来源任务重建，不删除原有数据">🔧 修复历史计划外关联</button>
-      <span style="font-size:12px; color:var(--text-muted);">找回旧版本丢失的「计划外」任务关联与延期统计，修复后可用顶部「↩ 撤回」还原</span>
+      <button class="btn btn-outline" onclick="repairLostUnplannedLinks()" title="以任务列表的「计划外」标识为准双向核对，重建缺失的预期事项、任务关联与延期记录，不删除原有数据">🔧 核对并修复计划外数据</button>
+      <span style="font-size:12px; color:var(--text-muted);">按任务「计划外」标识核对缺少的预期事项，并找回丢失的关联与延期统计，可「↩ 撤回」</span>
     </div>
     <div style="margin-top:16px; font-size:13px; color:#666;">
       <p>当前数据量：<span id="dataCount"></span></p>
@@ -2118,9 +2118,23 @@ function findUnplannedSourceTask(data, item) {
 
 function repairLostUnplannedLinks() {
   const data = loadData();
-  let relinked = 0, recordsAdded = 0;
-  const issues = [];
+  let relinked = 0, recordsAdded = 0, itemsRecreated = 0;
+  const issues = [], recreatedNames = [];
   const changedTaskIds = new Set();
+
+  // 第一步：以任务列表的「计划外」标识为准核对。
+  // 标了计划外却连预期事项都没有 → 说明事项被删了，按任务信息重建一条（时长留空待补填）。
+  (data.tasks || []).forEach(task => {
+    if (task.unplanned !== true) return;
+    const linked = (data.tempItems || []).find(it => it.sourceTaskId === task.id);
+    if (!linked) {
+      ensureUnplannedExpectedItem(data, task);
+      itemsRecreated++;
+      recreatedNames.push(task.taskName || '(未命名任务)');
+    }
+  });
+
+  // 第二步：从事项侧补回关联与延期记录
   (data.tempItems || []).forEach(item => {
     const suspected = item.unplanned === true || !!item.sourceTaskId || /^\[计划外\]/.test((item.description || '').trim());
     if (!suspected) return;
@@ -2160,14 +2174,17 @@ function repairLostUnplannedLinks() {
     syncCompletionFrozenRecords(t);
     recalcTaskEndDate(t);
   });
-  if (relinked || recordsAdded) saveData(data);
+  if (relinked || recordsAdded || itemsRecreated) saveData(data);
   const html = `
-    <div class="modal-header"><h3>计划外数据修复结果</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-header"><h3>计划外数据核对与修复结果</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div style="font-size:13px; line-height:1.9;">
+      <p><b>以任务列表「计划外」标识为准核对：</b></p>
+      <p>✅ 标了计划外但缺预期事项、已重建：<b>${itemsRecreated}</b> 条</p>
+      ${recreatedNames.length ? `<ul style="max-height:120px; overflow:auto;">${recreatedNames.map(s => `<li>${escAttr(s)}（时长待补填）</li>`).join('')}</ul>` : ''}
       <p>✅ 重建任务关联：<b>${relinked}</b> 条</p>
       <p>✅ 补写延期记录：<b>${recordsAdded}</b> 条</p>
       ${issues.length ? `<p>⚠ 未能自动定位来源任务：<b>${issues.length}</b> 条（请手动核对）</p><ul style="max-height:180px; overflow:auto;">${issues.map(s => `<li>${escAttr(s)}</li>`).join('')}</ul>` : ''}
-      ${(relinked || recordsAdded) ? '<p style="color:var(--text-muted);">注：已完成任务中晚于完成时间的记录会被冻结（不显示、不计入），属正常规则；如需计入，请撤销完成或把完成时间改到记录之后。修复后可用顶部「↩ 撤回」还原。</p>' : '<p>没有发现需要修复的数据，计划外关联完整。</p>'}
+      ${(relinked || recordsAdded || itemsRecreated) ? '<p style="color:var(--text-muted);">注：重建的预期事项时长留空，需打开补填实操数据；已完成任务中晚于完成时间的记录会被冻结（不显示、不计入），如需计入请撤销完成或改完成时间。修复后可用顶部「↩ 撤回」还原。</p>' : '<p>没有发现需要修复的数据，计划外关联完整。</p>'}
     </div>
     <div style="text-align:right; margin-top:16px;"><button class="btn btn-primary" onclick="closeModal()">知道了</button></div>`;
   openModal(html);
