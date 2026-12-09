@@ -1533,6 +1533,23 @@ function eventEndDate(dateStr, hours) {
   return dOnly(dateStr) || '';
 }
 
+// 两个日期之间的工作日数（不含起始日、含结束日，跳过周末/节假日）
+// to 早于或等于 from 时返回 0。与 addWorkingDays 互为逆运算，用于推算「顺延了几个工作日」。
+function workingDaysBetween(fromStr, toStr) {
+  const from = dOnly(fromStr);
+  const to = dOnly(toStr);
+  if (!from || !to || to <= from) return 0;
+  let cur = from;
+  let n = 0;
+  // 防御：最多数 800 个工作日，避免异常日期死循环
+  for (let guard = 0; guard < 800; guard++) {
+    cur = nextWorkingDay(cur);
+    if (cur > to) break;
+    n++;
+  }
+  return n;
+}
+
 // Add working days to a date (skipping weekends and holidays)
 // Accepts YYYY-MM-DD or YYYY-MM-DDTHH:mm; only the date part is used.
 function addWorkingDays(dateStr, workDays) {
@@ -3768,9 +3785,14 @@ function showTaskDelays(taskId) {
       const wasBlocked = inBlockingWindow(record.date, blockingWins);
       if (!wasBlocked) accumulatedHours += (record.delayHours || 0);
       const workDays = hoursToWorkingDaysOffset(accumulatedHours);
+      const isCascade = !!record.autoCascade;
       if (wasBlocked) {
         tag = '<span style="background:#fff3cd;color:#856404;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">临时事项延期</span><span class="blocked-out-tag">阻塞期内 · 未计入</span>';
         desc = `${formatDate(record.date)} · ${record.delayHours || 0}h（处于交付件阻塞期，任务已排到很后面，不计入）`;
+      } else if (isCascade) {
+        // 前序任务被拖后，本任务跟着顺延：没有对应的临时事项，原因是前序任务
+        tag = '<span style="background:#e0f2fe;color:#075985;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">前序任务顺延</span>';
+        desc = `${formatDate(record.date)} · 顺延 ${hoursToWorkingDaysOffset(record.delayHours || 0)} 个工作日（累计 ${accumulatedHours}h → 延期 ${workDays} 个工作日）`;
       } else {
         tag = '<span style="background:#fff3cd;color:#856404;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">临时事项延期</span>';
         desc = `${formatDate(record.date)} · 累计 ${accumulatedHours}h → 延期 ${workDays} 个工作日`;
@@ -5089,6 +5111,8 @@ function deleteTempItem(id) {
         recalcTaskEndDate(task);
       }
     });
+    // 延期依据没了，下游跟着顺延的自动记录也一并撤销
+    clearDownstreamCascade(data, item.affectedTaskIds);
     // Delete attachments folder from disk
     deleteAttachmentsFolder(item);
   }
@@ -5603,6 +5627,8 @@ function deleteDeliveryItem(id) {
         recalcTaskEndDate(task);
       }
     });
+    // 延期依据没了，下游跟着顺延的自动记录也一并撤销
+    clearDownstreamCascade(data, affected);
     deleteAttachmentsFolder(item);
   }
   // 该交付件为已完成任务生成的计划外事项随交付件一起删除
@@ -8646,6 +8672,18 @@ function showBatchSupplement() {
     </div>
     <div class="form-row">
       <div class="form-group" style="min-width:100%;">
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="mSupplementCascade" checked style="cursor:pointer;">
+          前序任务延期时，自动顺延同项目内的后续任务
+        </label>
+        <div style="font-size:12px; color:var(--text-secondary); margin-top:4px; line-height:1.6;">
+          同一项目内按开始时间排序，后一任务的开始日不早于前一任务的<strong>计划完成日</strong>即视为串行（如 12/1–12/3 接着 12/4–12/6）；<br>
+          两者时间有重叠视为并行，不互相顺延。中间本来就留有空档的，推移量先由空档吸收，超出部分才顺延到后一任务。
+        </div>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group" style="min-width:100%;">
         <label>选择导入格式</label>
         <select id="mImportFormat" onchange="toggleImportHelp()">
           <option value="csv">CSV 格式（推荐）</option>
@@ -8793,16 +8831,108 @@ function linkHistoryTempItemsToTask(task, startDT, nowDT, data) {
   return added;
 }
 
+// ===== 前序任务连带顺延 =====
+// 同一个项目里，任务常常是「A 做完 B 才开始」的串行关系（A 是 B 的前置）。
+// 这时 A 被临时事项拖了几天，B 即便自己没被事项波及，也要跟着顺延——
+// 直接给 B 补一条「前序任务顺延」的延期记录，让它的计划完成时间一并后移。
+//
+// 串行判定（不引入显式的依赖字段，按时间链推断）：
+//   同一项目 + 按开始时间排序 + 后一任务的开始日不早于前一任务的「原计划完成日」。
+//   两任务时间有重叠 → 视为并行，不传播。
+// 间隔会先吃掉推移量：A 原计划周五完成、B 下周三开始，A 拖 1 天时 B 还来得及，不顺延；
+// 拖到超过这段间隔的部分才落到 B 上。
+// 已手动做过「计划调整 / 新版本」的任务不再自动介入，避免覆盖用户自己的排期。
+// 返回新增的顺延记录数。
+function cascadeSupplementDelays(tasks, nowIso) {
+  const groups = new Map();
+  (tasks || []).forEach(t => {
+    if (!t || !t.startDate || !t.plannedEndDate) return;
+    const key = (t.projectName || '') + '||' + (t.projectTitle || '');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  });
+
+  let added = 0;
+  groups.forEach(list => {
+    list.sort((a, b) => {
+      const s = dOnly(a.startDate).localeCompare(dOnly(b.startDate));
+      if (s !== 0) return s;
+      return dOnly(a.plannedEndDate).localeCompare(dOnly(b.plannedEndDate));
+    });
+    for (let i = 1; i < list.length; i++) {
+      const prev = list[i - 1];
+      const cur = list[i];
+      // 已完成/暂停的任务不再往后排；它仍可作为前序，用自己的实际完成时间推算
+      if (cur.status === '已完成' || cur.status === '暂停') continue;
+      // 暂停中的任务没有可信的完成时间，不作前序
+      if (prev.status === '暂停') continue;
+      // 时间有重叠 → 并行，不作为串行链传播
+      if (dOnly(cur.startDate) < dOnly(prev.plannedEndDate)) continue;
+      // 用户已手动调整过排期，自动顺延让位
+      if ((cur.delayRecords || []).some(r => r.type === 'adjust' || r.type === 'version')) continue;
+
+      const prevEnd = dOnly(prev.currentEndDate || prev.plannedEndDate);
+      if (!prevEnd) continue;
+      const earliestStart = nextWorkingDay(prevEnd);
+      if (dOnly(earliestStart) <= dOnly(cur.startDate)) continue;
+      const pushDays = workingDaysBetween(cur.startDate, earliestStart);
+      if (pushDays <= 0) continue;
+
+      cur.delayRecords = cur.delayRecords || [];
+      cur.delayRecords.push({
+        id: genId(),
+        date: prevEnd,
+        delayHours: pushDays * 8,
+        newEndDate: '',
+        reason: '前序任务「' + (prev.taskName || '') + '」延期至 ' + prevEnd + '，计划顺延 ' + pushDays + ' 个工作日',
+        autoCascade: true,
+        cascadeFromTaskId: prev.id,
+        createdAt: nowIso
+      });
+      recalcTaskEndDate(cur);
+      added++;
+    }
+  });
+  return added;
+}
+
+// 前序的延期原因没了（例如删掉了那条临时事项），下游自动生成的「前序任务顺延」也就失去依据：
+// 顺着 cascadeFromTaskId 逐级清掉这些自动记录，避免后序任务凭空多出一条延期。
+// 只动 autoCascade 记录，手工加的延期 / 计划调整不受影响。返回清除条数。
+function clearDownstreamCascade(data, taskIds) {
+  const queue = (taskIds || []).slice();
+  const touched = new Set();
+  let removed = 0;
+  while (queue.length) {
+    const tid = queue.shift();
+    data.tasks.forEach(t => {
+      if (touched.has(t.id)) return;
+      const hit = (t.delayRecords || []).filter(r => r.autoCascade && r.cascadeFromTaskId === tid);
+      if (!hit.length) return;
+      t.delayRecords = t.delayRecords.filter(r => !(r.autoCascade && r.cascadeFromTaskId === tid));
+      recalcTaskEndDate(t);
+      touched.add(t.id);
+      removed += hit.length;
+      queue.push(t.id);
+    });
+  }
+  return removed;
+}
+
 function executeBatchSupplement() {
   if (importPreviewData.length === 0) { showToast('请先预览数据', 'error'); return; }
   const startDTEl = document.getElementById('mSupplementRecruitTime');
   const startDT = startDTEl ? startDTEl.value : '';
   if (!startDT) { showToast('请填写计划编制时间', 'error'); return; }
-  if (!confirm(`确定补录 ${importPreviewData.length} 条任务？\n将自动关联「影响所有未完成任务」型的临时事项；起算时间：任务有开始时间则从开始时间算起，否则从「${startDT.replace('T', ' ')}」算起；任务若已填完成时间，则只记入该完成时间之前的。`)) return;
+  const cascadeEl = document.getElementById('mSupplementCascade');
+  const cascadeOn = cascadeEl ? cascadeEl.checked : true;
+  if (!confirm(`确定补录 ${importPreviewData.length} 条任务？\n将自动关联「影响所有未完成任务」型的临时事项；起算时间：任务有开始时间则从开始时间算起，否则从「${startDT.replace('T', ' ')}」算起；任务若已填完成时间，则只记入该完成时间之前的。${cascadeOn ? `\n同一项目内首尾相接的任务会按串行处理：前序任务延期时，后序任务自动顺延并记录延期。` : ''}`)) return;
 
   const data = loadData();
   const nowDT = nowLocalDT();
+  const nowIso = new Date().toISOString();
   let totalLinked = 0;
+  const createdTasks = [];
 
   importPreviewData.forEach(item => {
     const task = {
@@ -8819,14 +8949,19 @@ function executeBatchSupplement() {
       createdAt: new Date().toISOString()
     };
     data.tasks.push(task);
+    createdTasks.push(task);
     markSessionAdded(task.id);
     // 任务有开始时间 → 从开始时间起算临时事项；否则退回「计划编制时间」
     const effStart = item.startDate ? (toDT(item.startDate) > startDT ? toDT(item.startDate) : startDT) : startDT;
     totalLinked += linkHistoryTempItemsToTask(task, effStart, nowDT, data);
   });
 
+  // 第二轮：同一项目内串行的任务，前序被拖后 → 后序自动顺延
+  const cascaded = cascadeOn ? cascadeSupplementDelays(createdTasks, nowIso) : 0;
+
   saveData(data);
-  showToast(`成功补录 ${importPreviewData.length} 条任务，关联 ${totalLinked} 条历史临时事项`);
+  const cascadeTip = cascaded > 0 ? `，顺延 ${cascaded} 条后续任务` : '';
+  showToast(`成功补录 ${importPreviewData.length} 条任务，关联 ${totalLinked} 条历史临时事项${cascadeTip}`);
   importPreviewData = [];
   closeModal();
   renderTasks();
