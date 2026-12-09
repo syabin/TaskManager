@@ -1550,6 +1550,17 @@ function workingDaysBetween(fromStr, toStr) {
   return n;
 }
 
+// 两个日期相隔的自然日数（后 - 前，不含时分秒）；无法解析返回 0
+function calendarDaysBetween(fromStr, toStr) {
+  const from = dOnly(fromStr);
+  const to = dOnly(toStr);
+  if (!from || !to) return 0;
+  const a = new Date(from + 'T00:00:00');
+  const b = new Date(to + 'T00:00:00');
+  if (isNaN(a.getTime()) || isNaN(b.getTime())) return 0;
+  return Math.round((b.getTime() - a.getTime()) / 86400000);
+}
+
 // Add working days to a date (skipping weekends and holidays)
 // Accepts YYYY-MM-DD or YYYY-MM-DDTHH:mm; only the date part is used.
 function addWorkingDays(dateStr, workDays) {
@@ -8654,6 +8665,11 @@ function executeBatchImport() {
 // 并剔除发生在该任务计划完成时间（完成时间）之后的记录。
 function showBatchSupplement() {
   importPreviewData = [];
+  let gapDefault = 30;
+  try {
+    const g = parseInt(localStorage.getItem('tm-cascade-max-gap'), 10);
+    if (g > 0) gapDefault = g;
+  } catch (e) {}
   const html = `
     <div class="modal-header">
       <h3>批量补录任务</h3>
@@ -8676,8 +8692,13 @@ function showBatchSupplement() {
           <input type="checkbox" id="mSupplementCascade" checked style="cursor:pointer;">
           前序任务延期时，自动顺延同项目内的后续任务
         </label>
-        <div style="font-size:12px; color:var(--text-secondary); margin-top:4px; line-height:1.6;">
-          同一项目内按开始时间排序，后一任务的开始日不早于前一任务的<strong>计划完成日</strong>即视为串行（如 12/1–12/3 接着 12/4–12/6）；<br>
+        <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-secondary); margin-top:6px; flex-wrap:wrap;">
+          串行间隔上限
+          <input type="number" id="mSupplementGap" min="1" max="365" step="1" value="${gapDefault}" style="width:72px; padding:4px 6px; text-align:center;">
+          天（两任务相隔超过这个天数即视为不同阶段，不再顺延）
+        </div>
+        <div style="font-size:12px; color:var(--text-secondary); margin-top:6px; line-height:1.6;">
+          同一项目内按开始时间排序，后一任务的开始日不早于前一任务的<strong>计划完成日</strong>、且相隔在上限内，才视为串行（如 12/1–12/3 接着 12/4–12/6）；<br>
           两者时间有重叠视为并行，不互相顺延。前序延期几个工作日，后序就同步顺延几个工作日；中间空档不抵扣（那段时间也会被其他工作占掉）。
         </div>
       </div>
@@ -8837,13 +8858,16 @@ function linkHistoryTempItemsToTask(task, startDT, nowDT, data) {
 // 直接给 B 补一条「前序任务顺延」的延期记录，让它的计划完成时间一并后移。
 //
 // 串行判定（不引入显式的依赖字段，按时间链推断）：
-//   同一项目 + 按开始时间排序 + 后一任务的开始日不早于前一任务的「原计划完成日」。
+//   同一项目 + 按开始时间排序 + 后一任务的开始日不早于前一任务的「原计划完成日」，
+//   且两者相隔不超过 maxGapDays 天（默认 30 天）——隔了一两个月的两个任务多半是不同阶段，
+//   不该被前序拖着一块儿顺延。
 //   两任务时间有重叠 → 视为并行，不传播。
 // 推移量原样传递：前序被拖后 N 个工作日，后序就顺延 N 个工作日。
 // 中间排期空档不抵扣——那段时间实际会被其他工作占掉，前序晚一周，后序开工也只能晚一周。
 // 已手动做过「计划调整 / 新版本」的任务不再自动介入，避免覆盖用户自己的排期。
 // 返回新增的顺延记录数。
-function cascadeSupplementDelays(tasks, nowIso) {
+function cascadeSupplementDelays(tasks, nowIso, maxGapDays) {
+  const gapLimit = Number(maxGapDays) > 0 ? Number(maxGapDays) : 0; // 0 / 非法值 = 不限制
   const groups = new Map();
   (tasks || []).forEach(t => {
     if (!t || !t.startDate || !t.plannedEndDate) return;
@@ -8868,6 +8892,8 @@ function cascadeSupplementDelays(tasks, nowIso) {
       if (prev.status === '暂停') continue;
       // 时间有重叠 → 并行，不作为串行链传播
       if (dOnly(cur.startDate) < dOnly(prev.plannedEndDate)) continue;
+      // 相隔太久（默认超过 1 个月）视为不同阶段，不再算同一条串行链
+      if (gapLimit > 0 && calendarDaysBetween(prev.plannedEndDate, cur.startDate) > gapLimit) continue;
       // 用户已手动调整过排期，自动顺延让位
       if ((cur.delayRecords || []).some(r => r.type === 'adjust' || r.type === 'version')) continue;
 
@@ -8927,7 +8953,12 @@ function executeBatchSupplement() {
   if (!startDT) { showToast('请填写计划编制时间', 'error'); return; }
   const cascadeEl = document.getElementById('mSupplementCascade');
   const cascadeOn = cascadeEl ? cascadeEl.checked : true;
-  if (!confirm(`确定补录 ${importPreviewData.length} 条任务？\n将自动关联「影响所有未完成任务」型的临时事项；起算时间：任务有开始时间则从开始时间算起，否则从「${startDT.replace('T', ' ')}」算起；任务若已填完成时间，则只记入该完成时间之前的。${cascadeOn ? `\n同一项目内首尾相接的任务会按串行处理：前序任务延期时，后序任务自动顺延并记录延期。` : ''}`)) return;
+  const gapEl = document.getElementById('mSupplementGap');
+  let gapDays = gapEl ? parseInt(gapEl.value, 10) : 30;
+  if (!(gapDays > 0)) gapDays = 30;
+  if (gapDays > 365) gapDays = 365;
+  try { localStorage.setItem('tm-cascade-max-gap', String(gapDays)); } catch (e) {}
+  if (!confirm(`确定补录 ${importPreviewData.length} 条任务？\n将自动关联「影响所有未完成任务」型的临时事项；起算时间：任务有开始时间则从开始时间算起，否则从「${startDT.replace('T', ' ')}」算起；任务若已填完成时间，则只记入该完成时间之前的。${cascadeOn ? `\n同一项目内首尾相接（间隔不超过 ${gapDays} 天）的任务会按串行处理：前序任务延期时，后序任务自动顺延并记录延期。` : ''}`)) return;
 
   const data = loadData();
   const nowDT = nowLocalDT();
@@ -8958,7 +8989,7 @@ function executeBatchSupplement() {
   });
 
   // 第二轮：同一项目内串行的任务，前序被拖后 → 后序自动顺延
-  const cascaded = cascadeOn ? cascadeSupplementDelays(createdTasks, nowIso) : 0;
+  const cascaded = cascadeOn ? cascadeSupplementDelays(createdTasks, nowIso, gapDays) : 0;
 
   saveData(data);
   const cascadeTip = cascaded > 0 ? `，顺延 ${cascaded} 条后续任务` : '';
