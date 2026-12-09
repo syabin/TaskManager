@@ -8331,8 +8331,9 @@ function showBatchImport() {
     </div>
     <div id="importHelpCSV" class="import-format-help">
       <strong>CSV 格式说明：</strong><br>
-      <strong>带表头时列顺序可任意</strong>（按列名识别），表头需使用这些列名：<br>
+      <strong>带表头时列顺序可任意</strong>（表头按列名模糊识别）：<br>
       <code>项目号</code> <code>项目名称</code> <code>任务名称</code> <code>开始时间</code> <code>计划完成时间</code> <code>状态</code><br>
+      列名可写成同义写法，也能识别：<code>开始日期</code> <code>计划开始日期</code> <code>起始日期</code> → 开始时间；<code>计划完成日期</code> <code>计划完成</code> <code>结束日期</code> <code>截止日期</code> → 计划完成时间；<code>项目编号</code> → 项目号；<code>任务名</code> → 任务名称；<code>任务状态</code> → 状态<br>
       不带表头时按固定顺序：<code>项目号,项目名称,任务名称,开始时间,计划完成时间,状态</code>（5列格式则省略项目名称）<br>
       支持逗号、Tab、分号、竖线分隔。<br>
       日期支持：<code>2024-06-01</code> <code>2024/06/01</code> <code>2024.06.01</code> <code>2024年06月01日</code> <code>06/01/2024</code> <code>01.06.2024</code><br><br>
@@ -8401,34 +8402,72 @@ function handleImportFile(event) {
 }
 
 // ===== 批量导入：CSV 列解析（带表头时列顺序可任意） =====
-const IMPORT_COL_NAMES = ['项目号', '项目名称', '任务名称', '开始时间', '计划完成时间', '状态'];
+// 表头别名：不同系统导出的列名五花八门（开始时间 / 开始日期 / 计划开始日期…），
+// 统一按字段归一，再做关键字兜底匹配，避免因为一个「日期/时间」的用词差异整表导入失败。
+const IMPORT_COL_ALIASES = {
+  projectName: ['项目号', '项目编号', '项目编码', '项目代码', '项目id', '编号'],
+  projectTitle: ['项目名称', '项目名', '项目'],
+  taskName: ['任务名称', '任务名', '任务内容', '任务'],
+  startDate: ['开始时间', '开始日期', '计划开始时间', '计划开始日期', '计划开始', '起始时间', '起始日期', '开始', '起始'],
+  plannedEndDate: ['计划完成时间', '计划完成日期', '计划完成', '完成时间', '完成日期', '计划结束时间', '计划结束日期', '结束时间', '结束日期', '截止时间', '截止日期'],
+  status: ['状态', '任务状态', '进度', '进度状态']
+};
 
-// 识别表头行：命中 >=2 个已知列名、且包含「项目号」或「任务名称」时才认定为表头
+// 表头单元格归一化：去空格/全角空格、去括号备注与冒号星号等
+function normalizeImportHeader(cell) {
+  return String(cell == null ? '' : cell)
+    .replace(/[\s　]/g, '')
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/[:：*#]/g, '')
+    .toLowerCase();
+}
+
+// 表头 → 字段名（认不出返回 null）
+function resolveImportField(cell) {
+  const key = normalizeImportHeader(cell);
+  if (!key) return null;
+  for (const field in IMPORT_COL_ALIASES) {
+    if (IMPORT_COL_ALIASES[field].some(a => normalizeImportHeader(a) === key)) return field;
+  }
+  // 关键字兜底：顺序很重要（「项目号」要先于「项目」，「状态」/「任务状态」要先于「任务」）
+  if (/项目(号|编号|编码|代码|id)/.test(key)) return 'projectName';
+  if (/状态|进度/.test(key)) return 'status';
+  if (/任务/.test(key)) return 'taskName';
+  if (/项目/.test(key)) return 'projectTitle';
+  if (/(开始|起始)/.test(key)) return 'startDate';
+  if (/(完成|结束|截止)/.test(key)) return 'plannedEndDate';
+  return null;
+}
+
+// 识别表头行：命中 >=2 个已知字段、且包含「项目号」或「任务名称」时才认定为表头
 // （避免把恰好含「项目」「任务」字样的数据首行误判成表头而整行丢弃）
-// 返回 列名 -> 列索引 映射；非表头返回 null
+// 返回 字段名 -> 列索引 映射；非表头返回 null
 function detectCsvHeader(cells) {
   if (!cells || cells.length < 2) return null;
+  // 表头里不会出现日期：只要有一个单元格像日期，就按数据行处理（模糊匹配放宽后更需要这道保险）
+  if (cells.some(c => !!normalizeDate(c))) return null;
   const map = {};
   let hits = 0;
   cells.forEach(function(c, idx) {
-    if (IMPORT_COL_NAMES.indexOf(c) >= 0) { map[c] = idx; hits++; }
+    const field = resolveImportField(c);
+    if (field && map[field] === undefined) { map[field] = idx; hits++; }
   });
   if (hits < 2) return null;
-  if (map['项目号'] === undefined && map['任务名称'] === undefined) return null;
+  if (map.projectName === undefined && map.taskName === undefined) return null;
   return map;
 }
 
 // 按表头映射取列（列顺序任意）；colMap 为 null 时退回按位置解析（6列/5列两种旧格式）
 function parseCsvRow(parts, colMap) {
   if (colMap) {
-    const pick = function(name) { return colMap[name] === undefined ? '' : (parts[colMap[name]] || ''); };
+    const pick = function(field) { return colMap[field] === undefined ? '' : (parts[colMap[field]] || ''); };
     return {
-      projectName: pick('项目号'),
-      projectTitle: pick('项目名称'),
-      taskName: pick('任务名称'),
-      startDate: pick('开始时间'),
-      plannedEndDate: pick('计划完成时间'),
-      status: pick('状态')
+      projectName: pick('projectName'),
+      projectTitle: pick('projectTitle'),
+      taskName: pick('taskName'),
+      startDate: pick('startDate'),
+      plannedEndDate: pick('plannedEndDate'),
+      status: pick('status')
     };
   }
   if (parts.length === 5) {
@@ -8616,8 +8655,9 @@ function showBatchSupplement() {
     </div>
     <div id="importHelpCSV" class="import-format-help">
       <strong>CSV 格式说明：</strong><br>
-      <strong>带表头时列顺序可任意</strong>（按列名识别），表头需使用这些列名：<br>
+      <strong>带表头时列顺序可任意</strong>（表头按列名模糊识别）：<br>
       <code>项目号</code> <code>项目名称</code> <code>任务名称</code> <code>开始时间</code> <code>计划完成时间</code> <code>状态</code><br>
+      列名可写成同义写法，也能识别：<code>开始日期</code> <code>计划开始日期</code> <code>起始日期</code> → 开始时间；<code>计划完成日期</code> <code>计划完成</code> <code>结束日期</code> <code>截止日期</code> → 计划完成时间；<code>项目编号</code> → 项目号；<code>任务名</code> → 任务名称；<code>任务状态</code> → 状态<br>
       不带表头时按固定顺序：<code>项目号,项目名称,任务名称,开始时间,计划完成时间,状态</code>（5列格式则省略项目名称）<br>
       支持逗号、Tab、分号、竖线分隔。<br>
       日期支持：<code>2024-06-01</code> <code>2024/06/01</code> <code>2024.06.01</code> <code>2024年06月01日</code> <code>06/01/2024</code> <code>01.06.2024</code><br><br>
