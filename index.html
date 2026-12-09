@@ -8678,7 +8678,7 @@ function showBatchSupplement() {
         </label>
         <div style="font-size:12px; color:var(--text-secondary); margin-top:4px; line-height:1.6;">
           同一项目内按开始时间排序，后一任务的开始日不早于前一任务的<strong>计划完成日</strong>即视为串行（如 12/1–12/3 接着 12/4–12/6）；<br>
-          两者时间有重叠视为并行，不互相顺延。中间本来就留有空档的，推移量先由空档吸收，超出部分才顺延到后一任务。
+          两者时间有重叠视为并行，不互相顺延。前序延期几个工作日，后序就同步顺延几个工作日；中间空档不抵扣（那段时间也会被其他工作占掉）。
         </div>
       </div>
     </div>
@@ -8839,8 +8839,8 @@ function linkHistoryTempItemsToTask(task, startDT, nowDT, data) {
 // 串行判定（不引入显式的依赖字段，按时间链推断）：
 //   同一项目 + 按开始时间排序 + 后一任务的开始日不早于前一任务的「原计划完成日」。
 //   两任务时间有重叠 → 视为并行，不传播。
-// 间隔会先吃掉推移量：A 原计划周五完成、B 下周三开始，A 拖 1 天时 B 还来得及，不顺延；
-// 拖到超过这段间隔的部分才落到 B 上。
+// 推移量原样传递：前序被拖后 N 个工作日，后序就顺延 N 个工作日。
+// 中间排期空档不抵扣——那段时间实际会被其他工作占掉，前序晚一周，后序开工也只能晚一周。
 // 已手动做过「计划调整 / 新版本」的任务不再自动介入，避免覆盖用户自己的排期。
 // 返回新增的顺延记录数。
 function cascadeSupplementDelays(tasks, nowIso) {
@@ -8873,9 +8873,10 @@ function cascadeSupplementDelays(tasks, nowIso) {
 
       const prevEnd = dOnly(prev.currentEndDate || prev.plannedEndDate);
       if (!prevEnd) continue;
-      const earliestStart = nextWorkingDay(prevEnd);
-      if (dOnly(earliestStart) <= dOnly(cur.startDate)) continue;
-      const pushDays = workingDaysBetween(cur.startDate, earliestStart);
+      // 前序被拖后几个工作日，后序就同步顺延几个工作日。
+      // 中间的排期空档不抵扣推移量——那段时间实际也会被别的事占掉，
+      // 前序晚一周完成，后序的开工就只能晚一周。
+      const pushDays = workingDaysBetween(prev.plannedEndDate, prevEnd);
       if (pushDays <= 0) continue;
 
       cur.delayRecords = cur.delayRecords || [];
@@ -8884,7 +8885,7 @@ function cascadeSupplementDelays(tasks, nowIso) {
         date: prevEnd,
         delayHours: pushDays * 8,
         newEndDate: '',
-        reason: '前序任务「' + (prev.taskName || '') + '」延期至 ' + prevEnd + '，计划顺延 ' + pushDays + ' 个工作日',
+        reason: '前序任务「' + (prev.taskName || '') + '」延期 ' + pushDays + ' 个工作日，同步顺延',
         autoCascade: true,
         cascadeFromTaskId: prev.id,
         createdAt: nowIso
