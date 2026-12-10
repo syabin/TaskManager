@@ -2351,7 +2351,12 @@ function ensureUnplannedExpectedItem(data, task, version, eventDate) {
     || (ver === 'R0' ? (data.tempItems || []).find(it => it.sourceTaskId === task.id && !it.version) : null);
   if (exist) {
     exist.description = desc;
-    exist.date = day;
+    // 日期：调用方明确给了预期处理时间（如交付件的「开始处理日期」）时以它为准；
+    // 没给时只补空的日子，或让普通计划外事项跟随任务开始日期 —— 但交付件生成的事项
+    // 日期来自交付件，不能被任务开始日期覆盖（否则会被改回很早的日期）。
+    if (eventDate) exist.date = eventDate;
+    else if (!exist.generatedByDeliveryItemId) exist.date = day;
+    else if (!exist.date) exist.date = day;
     exist.affectedTaskIds = [task.id];
     exist.unplanned = true;         // 取消过计划外后再勾选，恢复标记
     exist.unplannedAdjusted = false; // 「计划已调整」状态作废
@@ -5565,6 +5570,16 @@ try {
       oldItem.impactType = blockImpactType;
       oldItem.affectedTaskIds = blockAffectedTaskIds;
 
+      // 已由该交付件生成的预期事项：日期跟着「开始处理日期」走（改期后同步，避免停在旧日期）
+      if (status === 'done') {
+        const statDate = processStartDate || deliveryDate;
+        if (statDate) {
+          (data.tempItems || []).forEach(it => {
+            if (it.generatedByDeliveryItemId === deliveryId && it.status === 'planned') it.date = statDate;
+          });
+        }
+      }
+
       if (_pendingFiles.length > 0) {
         var newSaved = await saveAttachmentsToDisk(oldItem, _pendingFiles);
         if (newSaved.length > 0) {
@@ -6475,6 +6490,9 @@ function collectDailyDelays(data, year, month) {
   const ensure = d => { if (!days[d]) days[d] = { count: 0, hours: 0, workdays: 0, items: [], deliveries: [], adjusts: 0 }; return days[d]; };
 
   data.tempItems.forEach(item => {
+    // 预期事件（status='planned'，尚未实操）不计入趋势图：它的日期/时长只是预估，
+    // 等取消「预期」转为实际发生后，再按真实日期与时长统计。
+    if (item.status === 'planned') return;
     const day = dOnly(item.date);
     if (!day) return; // 预期事件（无日期）不入图
     const hours = item.durationUnit === 'd' ? (item.durationValue || 0) * 8 : (item.durationValue || 0);
