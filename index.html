@@ -288,6 +288,10 @@ tr:hover { background: var(--bg-light); }
 .empty-state p { margin-bottom: 12px; }
 
 .task-name-cell { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 任务名 + 版本/计划外标签：任务名负责让位（省略号），标签始终完整显示 */
+.task-name-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.task-name-wrap .task-name-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-name-wrap .version-tag, .task-name-wrap .unplanned-tag { flex: 0 0 auto; margin-left: 0; }
 .project-name-cell { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .date-cell { white-space: nowrap; text-align: center; }
 
@@ -3549,7 +3553,7 @@ function renderTasks() {
       const hasDelay = t.currentEndDate !== (t.adjustedEndDate || t.plannedEndDate);
       const nameCell = isEditing
         ? `<td class="task-name-cell"><input type="text" class="plan-inline-input" id="planName_${t.id}" value="${escAttr(t.taskName)}" title="${escAttr(t.taskName)}"></td>`
-        : `<td class="task-name-cell" title="${escAttr(t.taskName)}">${escAttr(t.taskName)}${(t.versions || []).length > 1 ? `<span class="version-tag" title="点击查看版本历史" onclick="showTaskVersions('${t.id}')">${escAttr(t.currentVersion || 'R0')}</span>` : ''}${t.unplanned ? `<span class="unplanned-tag clickable" title="点击打开对应的临时事项" onclick="openUnplannedItemFromTask('${t.id}')">计划外</span>` : ''}</td>`;
+        : `<td class="task-name-cell" title="${escAttr(t.taskName)}"><div class="task-name-wrap"><span class="task-name-text">${escAttr(t.taskName)}</span>${(t.versions || []).length > 1 ? `<span class="version-tag" title="点击查看版本历史" onclick="showTaskVersions('${t.id}')">${escAttr(t.currentVersion || 'R0')}</span>` : ''}${t.unplanned ? `<span class="unplanned-tag clickable" title="点击打开对应的临时事项" onclick="openUnplannedItemFromTask('${t.id}')">计划外</span>` : ''}</div></td>`;
       const startCell = isEditing
         ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planStart_${t.id}" value="${dOnly(t.startDate)}"></td>`
         : `<td class="date-cell" title="${dOnly(t.startDate)}">${dOnly(t.startDate) || '-'}</td>`;
