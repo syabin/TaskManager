@@ -251,11 +251,20 @@ if (hasFn('recalcTaskEndDate') && hasFn('addWorkingDays')) {
   check('混合时间格式排序可正常计算', t.currentEndDate === '2026-03-10', t.currentEndDate);
 }
 
-// ---------- 缩放下限 ----------
+// ---------- 缩放下限与全局统一 ----------
 if (hasFn('zoomAutoScale')) {
   const origMeasure = ctx.zoomMeasure;
   ctx.zoomMeasure = () => ({ avail: 700, need: 2000 });
   eq('自动缩放下限为 70%', ctx.zoomAutoScale('tasks'), 0.7);
+  ctx.zoomMeasure = origMeasure;
+}
+if (hasFn('zoomAutoScaleAll')) {
+  const origMeasure = ctx.zoomMeasure;
+  // (800-2)/1000 = 0.798，向下取整到 1% 为 0.79（留 2px 余量防换行）
+  ctx.zoomMeasure = (tab) => tab === 'tasks' ? { avail: 800, need: 1000 } : { avail: 800, need: 800 };
+  eq('全局统一缩放取各页最小值', ctx.zoomAutoScaleAll(), 0.79);
+  ctx.zoomMeasure = (tab) => tab === 'delays' ? { avail: 800, need: 1000 } : { avail: 800, need: 800 };
+  eq('延期记录宽表不会导致其他标签页独立缩放', ctx.zoomAutoScaleAll(), 0.79);
   ctx.zoomMeasure = origMeasure;
 }
 
@@ -309,6 +318,73 @@ if (hasFn('parseCsvImport')) {
   eq('空文本 0 行 0 错', [r.rows.length, r.errors.length], [0, 0]);
 }
 
+// ---------- 升版相关 ----------
+if (hasFn('nextCalendarDay')) {
+  const ncd = ctx.nextCalendarDay;
+  eq('版本创建日次日', ncd('2026-12-22'), '2026-12-23');
+  eq('跨年次日', ncd('2026-12-31'), '2027-01-01');
+  eq('闰年 2/28 次日', ncd('2024-02-28'), '2024-02-29');
+  eq('平年 2/28 次日', ncd('2023-02-28'), '2023-03-01');
+  eq('空输入', ncd(''), '');
+}
+if (hasFn('versionAttachmentsHtml')) {
+  const data = { tempItems: [{ id: 'it1', attachments: [{ name: '证明.pdf', size: 123 }] }] };
+  const task = { id: 't1' };
+  const html1 = ctx.versionAttachmentsHtml(data, task, { version: 'R1', attachmentItemId: 'it1' });
+  check('版本预期事项附件可显示', html1.includes('证明.pdf') && html1.includes('showTempItemDetail'), html1);
+  const html2 = ctx.versionAttachmentsHtml(data, task, { version: 'R1', attachments: [{ name: '协议.png' }], attachmentHost: { id: 'h1', date: '2026-12-22' } });
+  check('版本自身证明附件可打开', html2.includes('协议.png') && html2.includes('openVersionAttachment'), html2);
+  eq('无附件返回空', ctx.versionAttachmentsHtml(data, task, { version: 'R0' }), '');
+}
+
 // ---------- 结果 ----------
-console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
-process.exit(fail ? 1 : 0);
+async function runAsyncTests() {
+  if (hasFn('saveTaskVersion')) {
+    const origLoad = ctx.loadData, origSave = ctx.saveData;
+    const origGet = ctx.document.getElementById, origHasArch = ctx.hasArchivePath;
+    const origToast = ctx.showToast, origClose = ctx.closeModal, origRender = ctx.renderTasks;
+    let memData = {
+      tasks: [{
+        id: 't1', projectName: 'P1', projectTitle: '项目', taskName: '技术协议',
+        startDate: '2026-12-01', plannedEndDate: '2026-12-08', adjustedEndDate: '', currentEndDate: '2026-12-08',
+        status: '进行中', delayRecords: [], pauseRecords: [], versions: [{ version: 'R0', plannedEndDate: '2026-12-08' }], currentVersion: 'R0'
+      }],
+      tempItems: [], deliveryItems: [], holidays: []
+    };
+    const fields = {
+      mVerNo: { value: 'R1' },
+      mVerDate: { value: '2026-12-22T17:43' },
+      mVerTrigger: { value: 'delivery' },
+      mVerEnd: { value: '2026-12-23' },
+      mVerNote: { value: '交付件更新' },
+      mVerUnplanned: { checked: true }
+    };
+    ctx.loadData = () => memData;
+    ctx.saveData = (d) => { memData = d; return true; };
+    ctx.hasArchivePath = () => false;
+    ctx.showToast = () => {};
+    ctx.closeModal = () => {};
+    ctx.renderTasks = () => {};
+    ctx.document.getElementById = (id) => fields[id] || null;
+    try {
+      await ctx.saveTaskVersion('t1');
+      const t = memData.tasks[0];
+      eq('升版后 plannedEndDate 为新版日期', t.plannedEndDate, '2026-12-23');
+      eq('升版后 currentVersion', t.currentVersion, 'R1');
+      eq('升版预期事项数量', memData.tempItems.length, 1);
+      eq('升版预期事项日期 = 新版计划完成日期', memData.tempItems[0].date, '2026-12-23');
+    } finally {
+      ctx.loadData = origLoad; ctx.saveData = origSave;
+      ctx.document.getElementById = origGet; ctx.hasArchivePath = origHasArch;
+      ctx.showToast = origToast; ctx.closeModal = origClose; ctx.renderTasks = origRender;
+    }
+  }
+}
+
+runAsyncTests().then(() => {
+  console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
+  process.exit(fail ? 1 : 0);
+}).catch(err => {
+  console.error(err);
+  process.exit(1);
+});

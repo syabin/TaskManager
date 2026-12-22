@@ -73,7 +73,13 @@ data = {
     planned: bool,     // 是否计划编制（与「计划外」相对，由版本决定）
     unplanned: bool,   // 计划外任务
     currentVersion,    // "R0"|"R1"...
-    versions: [{ version, reason, trigger, date, unplanned }],
+    versions: [{
+      version, reason, trigger, date, plannedEndDate, unplanned,
+      previousEndDate,      // 建版前的完成时间基线，用于判断是否推后并标「已延期」
+      attachmentItemId,     // 升版证明附件挂在对应预期临时事项上时的 ID
+      attachmentHost,       // 未勾选计划外时升版附件的目录宿主 {id, date}
+      attachments: []
+    }],
     delayRecords: [{   // 延期记录
       id, createdAt, delayHours, type,
       // type: "adjust"(计划调整) | "version"(新版本) | "delivery"(交付件) | "status" | "complete"
@@ -120,6 +126,7 @@ data = {
 - **修改延期规则**：修改 `hoursToWorkingDaysOffset()` / `recalcTaskEndDate()`
 - **修改节假日数据**：更新 `HOLIDAYS_FALLBACK` 和 `MAKEUP_WORKDAYS_FALLBACK` 常量
 - **新增任务字段**：`saveTask()` 的写入逻辑 → `renderTasks()` / 编辑弹窗表单双向同步
+- **升版约定**：`showVersionForm()` 默认计划完成时间 = 版本创建日次日（`nextCalendarDay`），改版本日期时自动跟随；`saveTaskVersion()` / `autoNewVersionForTask()` 生成的预期事项日期 = 新版 `plannedEndDate`；升版证明附件复用 `_pendingFiles` + `saveAttachmentsToDisk`，挂在预期事项或 `version.attachmentHost`
 - **localStorage key**：`task-temp-manager`；损坏备份键 `task-temp-manager-corrupt-backup`；GitHub 令牌键由 `GH_TOKEN_KEY` 定义（长期保存在 localStorage）
 - **附件存档**：File System Access API，handle 持久化于 IndexedDB（数据库 `TaskManagerArchive`）
 - **安全约定**：任何用户可控字符串进模板字符串/innerHTML 前必须 `esc()`；内联 `onclick="fn('...')"` 中的参数必须 `jsArg()`；`data-*` 属性值也要转义

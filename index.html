@@ -301,6 +301,18 @@ tr:hover { background: var(--bg-light); }
 #taskList, #delayList, #reviewList { overflow-x: auto; }
 #taskList table, #delayList > table, #reviewList table { min-width: 900px; }
 .project-group table { min-width: 1020px; }
+/* 延期记录表格：列多，收紧内边距并允许说明/影响任务换行，尽量在统一缩放下完整显示 */
+#delayList > table { table-layout: fixed; width: 100%; }
+#delayList > table th, #delayList > table td { padding: 6px 8px; overflow-wrap: anywhere; }
+#delayList > table th:nth-child(1), #delayList > table td:nth-child(1) { width: 78px; }
+#delayList > table th:nth-child(2), #delayList > table td:nth-child(2) { width: 94px; }
+#delayList > table th:nth-child(3), #delayList > table td:nth-child(3) { width: 84px; }
+#delayList > table th:nth-child(4), #delayList > table td:nth-child(4) { width: 78px; }
+#delayList > table th:nth-child(5), #delayList > table td:nth-child(5) { width: 22%; }
+#delayList > table th:nth-child(6), #delayList > table td:nth-child(6) { width: 13%; }
+#delayList > table th:nth-child(7), #delayList > table td:nth-child(7) { width: 20%; }
+#delayList > table th:nth-child(8), #delayList > table td:nth-child(8) { width: 56px; }
+#delayList > table th:nth-child(9), #delayList > table td:nth-child(9) { width: 128px; }
 .empty-state { text-align: center; padding: 40px; color: var(--text-muted); }
 .empty-state p { margin-bottom: 12px; }
 
@@ -541,20 +553,13 @@ try {
 } catch (e) {
   document.documentElement.classList.add('nav-expanded');
 }
-// 页面缩放：默认自动适配（init 后测量内容宽度自动定），首屏先用上次结果预设防闪烁；
-// 手动 ± 过的标签页用记住的目标宽度换算。
+// 页面缩放：首屏用上次全局统一缩放结果预设防闪烁，init 后按所有标签页统一重算；
+// 旧的手动目标宽度已作废，仅保留兼容读取。
 try {
   var _ztab = localStorage.getItem('tm-active-tab') || 'tasks';
-  var _zoff = JSON.parse(localStorage.getItem('tm-zoom-auto-off') || '[]') || [];
-  var _zs = 1;
-  if (_zoff.indexOf(_ztab) >= 0) {
-    var _zt = JSON.parse(localStorage.getItem('tm-zoom-targets') || '{}') || {};
-    var _zw = window.outerWidth || (window.screen && window.screen.width) || 1920;
-    if (_zt[_ztab] > 0) _zs = _zw / _zt[_ztab];
-  } else {
-    var _zl = JSON.parse(localStorage.getItem('tm-zoom-last') || '{}') || {};
-    if (_zl[_ztab] > 0) _zs = _zl[_ztab];
-  }
+  var _zl = JSON.parse(localStorage.getItem('tm-zoom-last') || '{}') || {};
+  var _zlast = _zl['global'] > 0 ? _zl['global'] : _zl[_ztab];
+  var _zs = _zlast > 0 ? _zlast : 1;
   _zs = Math.max(0.70, Math.min(1.2, Math.round(_zs * 100) / 100));
   if (_zs !== 1) document.documentElement.style.zoom = String(_zs);
   // 同步缩放系数：body 高度按 100vh / 该系数，避免缩放后页面下方露底
@@ -1682,17 +1687,22 @@ function addWorkingDays(dateStr, workDays) {
   return fmtDateLocal(d);
 }
 
-// ====== 页面自适应缩放 ======
-// 默认「自动」：测量当前标签页内容的自然宽度，套用刚好放得下（且尽量填满）的缩放。
-// 手动 ± 后该标签页转为「手动」，记住目标布局宽度；点百分比可复位回自动。
-const ZOOM_KEY = 'tm-zoom-targets';          // 手动模式：{标签页: 目标布局宽度}
-const ZOOM_AUTO_OFF = 'tm-zoom-auto-off';    // 手动模式标记：[标签页...]
-const ZOOM_LAST = 'tm-zoom-last';            // 上次自动结果：{标签页: 缩放}（首屏预设用）
+// 取某个 YYYY-MM-DD 的自然日次日（用于新版默认计划完成时间 = 版本创建日的后一天）
+function nextCalendarDay(dateStr) {
+  const d = new Date((dateStr || '').slice(0, 10) + 'T00:00:00');
+  if (isNaN(d.getTime())) return '';
+  d.setDate(d.getDate() + 1);
+  return fmtDateLocal(d);
+}
+
+// ====== 页面自适应缩放（全局统一口径）======
+// 默认「自动」：取各标签页所需缩放的最小值，所有标签页共用同一系数，避免切换标签时字号跳动。
+// 宽表格改用固定列宽 + 横向滚动，不把整页拖小；下限 70%。
+const ZOOM_KEY = 'tm-zoom-targets';          // 旧版手动模式（迁移时清理）
+const ZOOM_AUTO_OFF = 'tm-zoom-auto-off';    // 旧版手动模式标记（迁移时清理）
+const ZOOM_LAST = 'tm-zoom-last';            // 上次自动结果：{global: 缩放}（首屏预设用）
 const ZOOM_MIN = 0.70, ZOOM_MAX = 1.2; // 下限 70%，更窄时改为表格横向滚动
-function zoomLoadTargets() { try { return JSON.parse(localStorage.getItem(ZOOM_KEY) || '{}') || {}; } catch (e) { return {}; } }
-function zoomManualTabs() { try { return JSON.parse(localStorage.getItem(ZOOM_AUTO_OFF) || '[]') || []; } catch (e) { return []; } }
-function zoomSaveLast(tab, scale) { try { const o = JSON.parse(localStorage.getItem(ZOOM_LAST) || '{}') || {}; if (o[tab] === scale) return; o[tab] = scale; localStorage.setItem(ZOOM_LAST, JSON.stringify(o)); } catch (e) {} }
-function zoomWinWidth() { return window.outerWidth || (window.screen && window.screen.width) || 1920; }
+function zoomSaveLast(key, scale) { try { const o = JSON.parse(localStorage.getItem(ZOOM_LAST) || '{}') || {}; if (o[key] === scale) return; o[key] = scale; localStorage.setItem(ZOOM_LAST, JSON.stringify(o)); } catch (e) {} }
 function zoomCurrentTab() {
   const el = document.querySelector('.tab-content.active');
   return el ? (el.id || '').replace(/^tab-/, '') : 'tasks';
@@ -1725,9 +1735,9 @@ function zoomMeasure(tab) {
       const cs = getComputedStyle(card);
       avail = card.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
     }
-    // 批量测量：先把所有表格改成 max-content，一次布局后统一读宽度，再统一还原，
-    // 避免逐表切换样式导致 N 次重排（项目多时明显）
-    const tables = Array.prototype.slice.call(scope.querySelectorAll('table'));
+    // 批量测量：先把需要自适应的表格改成 max-content，一次布局后统一读宽度，再统一还原，
+    // 避免逐表切换样式导致 N 次重排；标了 data-zoom-skip 的表格改为自适应列宽 + 横向滚动，不参与缩放测算
+    const tables = Array.prototype.slice.call(scope.querySelectorAll('table')).filter(tb => !tb.hasAttribute('data-zoom-skip'));
     const saved = [];
     tables.forEach(tb => {
       saved.push({ layout: tb.style.tableLayout, width: tb.style.width });
@@ -1741,9 +1751,7 @@ function zoomMeasure(tab) {
   root.style.zoom = prevZoom;
   return { avail: avail, need: need };
 }
-// 自动模式：缩放 = 可用宽 / 内容所需宽；内容比容器窄时保持 100%（不放大，避免字虚）
-// 恰好放下时保持 100%；需要缩小时留 2px 余量并向下取整到 1%，
-// 防止四舍五入后反而略大于可用宽度、仍差几像素换行
+// 单个标签页自动缩放系数：缩放 = 可用宽 / 内容所需宽；内容比容器窄时保持 100%（不放大，避免字虚）
 function zoomAutoScale(tab) {
   const m = zoomMeasure(tab);
   if (!m.avail || !m.need) return 1;
@@ -1751,47 +1759,53 @@ function zoomAutoScale(tab) {
   const s = (m.avail - 2) / m.need;
   return Math.max(ZOOM_MIN, Math.floor(s * 100) / 100);
 }
-// 应用缩放：自动模式重新测量；手动模式按记住的目标宽度换算
-function applyZoom(tab) {
-  tab = tab || zoomCurrentTab();
-  const manual = zoomManualTabs().indexOf(tab) >= 0;
-  let scale;
-  if (manual) {
-    const targets = zoomLoadTargets();
-    const w = zoomWinWidth();
-    scale = targets[tab] > 0 ? w / targets[tab] : 1;
-  } else {
-    scale = zoomAutoScale(tab);
-  }
-  scale = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(scale * 100) / 100));
+// 全局统一缩放：所有标签页共用同一个缩放系数，取各页所需的最小值，
+// 避免切换标签时页面字号忽大忽小（未渲染的标签页内容为空，不会拉低系数）
+function zoomAutoScaleAll() {
+  let min = 1;
+  TAB_NAMES.forEach(name => {
+    const scope = document.getElementById('tab-' + name);
+    if (!scope) return;
+    const wasActive = scope.classList.contains('active');
+    if (!wasActive) scope.classList.add('active');
+    try {
+      const s = zoomAutoScale(name);
+      if (s < min) min = s;
+    } finally {
+      if (!wasActive) scope.classList.remove('active');
+    }
+  });
+  return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(min * 100) / 100));
+}
+// 应用缩放：所有标签页统一系数，切换标签不再变化
+function applyZoom() {
+  const scale = zoomAutoScaleAll();
   document.documentElement.style.zoom = scale === 1 ? '' : String(scale);
   zoomUpdateUI(scale);
+  zoomSaveLast('global', scale);
   if (typeof updateNavTop === 'function') updateNavTop();
   // 测量只是估算（字体加载、滚动条出现时机都会带来几像素误差）。
-  // 应用后再实地检查一遍：表头/操作列若仍被裁掉，就逐 1% 再缩，直到放得下。
-  if (!manual) {
-    requestAnimationFrame(function () {
-      try { zoomVerifyFit(tab); } catch (e) {}
-    });
-  }
+  // 应用后再实地检查一遍：表头/操作列若仍被裁掉，就逐 1% 再缩（全局同步缩，保持各页一致）。
+  requestAnimationFrame(function () {
+    try { zoomVerifyFit(); } catch (e) {}
+  });
 }
 // 检测当前标签页是否有「不该被截断」的单元格仍被裁剪（表头、每行最后一列=操作列）
-// 说明列/任务名列本来就设计成省略号，不参与判定
+// 说明列/任务名列本来就设计成省略号、且 data-zoom-skip 表格靠横向滚动，不参与判定
 function zoomRowOverflows(tab) {
   const scope = document.getElementById('tab-' + tab);
   if (!scope) return false;
   const cells = scope.querySelectorAll('th, td:last-child');
   for (let i = 0; i < cells.length; i++) {
     const c = cells[i];
+    if (c.closest('table[data-zoom-skip]')) continue;
     if (c.scrollWidth > c.clientWidth + 1) return true;
   }
   return false;
 }
-// 自动模式下自我修正：仍溢出就继续缩小（最多 8 步，避免死循环）
-function zoomVerifyFit(tab) {
-  const scope = document.getElementById('tab-' + tab);
-  if (!scope || !scope.classList.contains('active')) return;
-  if (zoomManualTabs().indexOf(tab) >= 0) return;
+// 自动模式下自我修正：仍溢出就全局继续缩小（最多 8 步，避免死循环）
+function zoomVerifyFit() {
+  let tab = zoomCurrentTab();
   let guard = 0;
   let changed = false;
   while (zoomRowOverflows(tab) && guard < 8) {
@@ -1805,7 +1819,7 @@ function zoomVerifyFit(tab) {
     guard++;
   }
   if (changed) {
-    zoomSaveLast(tab, zoomGetScale());
+    zoomSaveLast('global', zoomGetScale());
     if (typeof updateNavTop === 'function') updateNavTop();
   }
 }
@@ -1818,9 +1832,9 @@ function scheduleAutoZoom() {
     try { applyZoom(); } catch (e) {}
   });
 }
-// 一次性迁移：旧版本的手动缩放在升级到「自动适配」后作废，默认让页面自己算
+// 一次性迁移：旧版本的手动缩放 / 按标签页记忆的缩放作废，默认全局统一自动适配
 function zoomMigrateToAuto() {
-  const FLAG = 'tm-zoom-auto-default-v1';
+  const FLAG = 'tm-zoom-auto-default-v2';
   try {
     if (localStorage.getItem(FLAG) === '1') return;
     localStorage.setItem(ZOOM_AUTO_OFF, '[]');
@@ -1846,8 +1860,8 @@ function switchTab(name) {
   if (name === 'heatmap') renderHeatmap();
   if (name === 'review') renderReview();
   if (name === 'data') { updateDataStatus(); ghLoadConfig(); }
-  // 应用该标签页独立记忆的缩放
-  try { applyZoom(name); } catch (e) {}
+  // 应用全局统一缩放
+  try { applyZoom(); } catch (e) {}
 }
 
 // 刷新后恢复上次所在的标签页
@@ -3345,7 +3359,7 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
   {
     // 已有同版本事项时先记下，避免重复保存把用户后来填的实操数据/完成状态覆盖回去
     const existed = (data.tempItems || []).some(it => it.sourceTaskId === task.id && (it.version || 'R0') === verNo);
-    const copy = ensureUnplannedExpectedItem(data, task, verNo, eventDate);
+    const copy = ensureUnplannedExpectedItem(data, task, verNo, endBase);
     // 一律生成普通临时事项（交付件更新也走这里，不把交付件本身改成计划外）。
     const tpl = template || item;
     const untouched = !existed || (copy.status === 'planned' && !Number(copy.durationValue));
@@ -3353,7 +3367,8 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
       copy.status = 'planned';
       copy.durationValue = Number((tpl && tpl.durationValue) || (tpl ? 0 : durationHours)) || Number(durationHours) || 0;
       copy.durationUnit = (tpl && tpl.durationUnit) || 'h';
-      copy.date = eventDate || (tpl && tpl.date) || copy.date;
+      // 升版导致的预期事项日期与新版本计划完成日期一致
+      copy.date = endBase;
       copy.impactType = 'specific';
       copy.affectedTaskIds = [task.id];
       copy.unplanned = true;
@@ -3380,107 +3395,176 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
   return verNo;
 }
 
+function onVerDateChange() {
+  const dEl = document.getElementById('mVerDate');
+  const eEl = document.getElementById('mVerEnd');
+  if (!dEl || !eEl) return;
+  // 用户未手动改过计划完成时间时，跟随版本日期自动取「创建时间的后一天」
+  if (eEl.getAttribute('data-auto') === '1' || !eEl.value) eEl.value = nextCalendarDay(dEl.value);
+}
+
 function showVersionForm(taskId) {
   const data = loadData();
   const task = data.tasks.find(t => t.id === taskId);
   if (!task) return;
+  _pendingFiles = [];
   const nextVer = nextVersionLabel(task);
   const curVerRec = (task.versions || []).find(v => v.version === task.currentVersion);
   const defaultUnplanned = !!(curVerRec && curVerRec.unplanned);
+  const verDate = nowLocalDT();
+  const defaultEnd = nextCalendarDay(verDate);
   const triggerOpts = [
     ['delivery', '交付件更新导致'],
     ['newreq', '新需求更新'],
     ['initial', '初版 / 重新定版'],
     ['other', '其它原因']
   ].map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
+  const uploadSection = hasArchivePath()
+    ? `<div class="form-group"><label>升版证明附件 <span style="color:var(--text-muted); font-weight:400;">（选填，自动归档到该版预期事项 / 版本记录）</span></label>
+        <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
+          <div class="drop-zone-text">拖拽文件到此处或<strong>点击选择</strong></div>
+          <div class="paste-hint">支持 Ctrl+V 粘贴</div>
+          <input type="file" id="fileInput" multiple style="display:none;" onchange="handleFileSelect(event)">
+        </div>
+        <div class="file-list" id="pendingFileList"></div>
+      </div>`
+    : '<p style="font-size:12px; color:var(--text-muted); margin:4px 0 0;">📎 附件功能未启用：请先到「数据管理 → 文档附件存档」设置本地存档路径，之后即可在这里添加升版证明附件。</p>';
   openModal(`
     <div class="modal-header"><h3>新增版本 - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
       <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;background:#eef2ff;padding:8px 10px;border-radius:6px;">
         当前版本 <b>${escAttr(task.currentVersion || 'R0')}</b>。新版本会以新的计划完成时间为基线重新计算延期；此前各版的延期记录会保留并在时间线里按版本分组。<br>
-        若新版本的计划完成时间<b>晚于上一版</b>（完成时间被推后），任务会标记为「已延期」；提前或不变则不标记。
+        该版计划完成时间默认取版本创建日的后一天，可按需调整。若晚于上一版（完成时间被推后），任务会标记为「已延期」；提前或不变则不标记。
       </p>
       <div class="form-row">
         <div class="form-group"><label>版本号</label><input type="text" id="mVerNo" value="${nextVer}" style="width:100px;"></div>
-        <div class="form-group"><label>版本日期</label><input type="datetime-local" id="mVerDate" value="${nowLocalDT()}"></div>
+        <div class="form-group"><label>版本日期</label><input type="datetime-local" id="mVerDate" value="${verDate}" onchange="onVerDateChange()"></div>
       </div>
       <div class="form-row">
         <div class="form-group"><label>触发原因</label><select id="mVerTrigger">${triggerOpts}</select></div>
-        <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEnd" value="${dOnly(task.currentEndDate || task.plannedEndDate)}"></div>
+        <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEnd" value="${defaultEnd}" data-auto="1" oninput="this.removeAttribute('data-auto')"></div>
       </div>
       <div class="form-group"><label>版本说明</label><textarea id="mVerNote" rows="2" placeholder="如：客户要求重算 BOM、新增 900L 搅拌机需求等"></textarea></div>
       <div class="form-group"><label>版本标识</label>
         <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; font-weight:400; color:var(--text);">
           <input type="checkbox" id="mVerUnplanned" ${defaultUnplanned ? 'checked' : ''} style="cursor:pointer;">
-          该版本为计划外（自动生成对应预期事项）
+          该版本为计划外（自动生成对应预期事项，日期与本版计划完成时间一致）
         </label>
       </div>
+      ${uploadSection}
       ${task.status === '已完成' ? '<p style="font-size:12px;color:#856404;background:#fff9e6;border:1px solid #ffe08a;border-radius:6px;padding:8px 10px;">该任务已完成。开新版本会自动撤销完成状态、解冻此前的延期记录，任务恢复为「进行中」。</p>' : ''}
     </div>
     <div class="modal-footer">
       <button class="btn btn-outline" onclick="closeModal()">取消</button>
-      <button class="btn btn-primary" data-enter-submit onclick="saveTaskVersion('${taskId}')">确认新增版本</button>
+      <button class="btn btn-primary" id="btnSaveVersion" data-enter-submit onclick="saveTaskVersion('${taskId}')">确认新增版本</button>
     </div>
   `);
+  if (hasArchivePath()) {
+    setTimeout(function() {
+      var dropZone = document.getElementById('dropZone');
+      if (dropZone) {
+        dropZone.addEventListener('dragover', function(e) { e.preventDefault(); dropZone.classList.add('drag-over'); });
+        dropZone.addEventListener('dragleave', function() { dropZone.classList.remove('drag-over'); });
+        dropZone.addEventListener('drop', function(e) {
+          e.preventDefault();
+          dropZone.classList.remove('drag-over');
+          addPendingFiles(e.dataTransfer.files);
+        });
+      }
+    }, 50);
+  }
 }
 
-function saveTaskVersion(taskId) {
-  const data = loadData();
-  const task = data.tasks.find(t => t.id === taskId);
-  if (!task) return;
-  const verNo = (document.getElementById('mVerNo').value || '').trim();
-  const verDate = document.getElementById('mVerDate').value || nowLocalDT();
-  const trigger = document.getElementById('mVerTrigger').value;
-  const newEnd = document.getElementById('mVerEnd').value;
-  const note = (document.getElementById('mVerNote').value || '').trim();
-  const verUnplannedEl = document.getElementById('mVerUnplanned');
-  const verUnplanned = !!(verUnplannedEl && verUnplannedEl.checked);
-  if (!verNo) { showToast('请填写版本号', 'error'); return; }
-  if ((task.versions || []).some(v => v.version.toLowerCase() === verNo.toLowerCase())) { showToast('该版本号已存在', 'error'); return; }
-  if (!newEnd) { showToast('请填写该版计划完成时间', 'error'); return; }
-  const prevBaseline = task.currentEndDate || task.adjustedEndDate || task.plannedEndDate || '';
+var _versionSaving = false;
+async function saveTaskVersion(taskId) {
+  if (_versionSaving) return;
+  _versionSaving = true;
+  const _verSaveBtn = document.getElementById('btnSaveVersion');
+  if (_verSaveBtn) _verSaveBtn.disabled = true;
+  try {
+    const data = loadData();
+    const task = data.tasks.find(t => t.id === taskId);
+    if (!task) return;
+    const verNo = (document.getElementById('mVerNo').value || '').trim();
+    const verDate = document.getElementById('mVerDate').value || nowLocalDT();
+    const trigger = document.getElementById('mVerTrigger').value;
+    const newEnd = document.getElementById('mVerEnd').value;
+    const note = (document.getElementById('mVerNote').value || '').trim();
+    const verUnplannedEl = document.getElementById('mVerUnplanned');
+    const verUnplanned = !!(verUnplannedEl && verUnplannedEl.checked);
+    if (!verNo) { showToast('请填写版本号', 'error'); return; }
+    if ((task.versions || []).some(v => v.version.toLowerCase() === verNo.toLowerCase())) { showToast('该版本号已存在', 'error'); return; }
+    if (!newEnd) { showToast('请填写该版计划完成时间', 'error'); return; }
+    const prevBaseline = task.currentEndDate || task.adjustedEndDate || task.plannedEndDate || '';
 
-  task.versions = task.versions || [];
-  // 封存当前版本
-  const cur = task.versions[task.versions.length - 1];
-  if (cur) cur.closedAt = verDate;
-  // 追加新版本
-  const verRec = { version: verNo, reason: note || trigger, trigger, date: verDate, plannedEndDate: newEnd, unplanned: verUnplanned, createdAt: nowLocalDT() };
-  task.versions.push(verRec);
-  task.currentVersion = verNo;
-  task.plannedEndDate = newEnd;
-  task.unplanned = verUnplanned;
+    task.versions = task.versions || [];
+    // 封存当前版本
+    const cur = task.versions[task.versions.length - 1];
+    if (cur) cur.closedAt = verDate;
+    // 追加新版本
+    const verRec = { version: verNo, reason: note || trigger, trigger, date: verDate, plannedEndDate: newEnd, unplanned: verUnplanned, createdAt: nowLocalDT() };
+    task.versions.push(verRec);
+    task.currentVersion = verNo;
+    task.plannedEndDate = newEnd;
+    task.unplanned = verUnplanned;
 
-  // 已完成任务开新版本：撤销完成、解冻记录
-  if (task.status === '已完成') {
-    task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
-    delete task.completedAt;
-    task.status = '进行中';
+    // 已完成任务开新版本：撤销完成、解冻记录
+    if (task.status === '已完成') {
+      task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
+      delete task.completedAt;
+      task.status = '进行中';
+    }
+
+    task.delayRecords = task.delayRecords || [];
+    task.delayRecords.push({
+      id: genId(),
+      type: 'version',
+      version: verNo,
+      trigger,
+      date: verDate,
+      adjustToDate: newEnd,
+      previousEndDate: prevBaseline,
+      reason: note || ('新版本 ' + verNo),
+      versionReason: note || trigger,
+      newEndDate: '',
+      createdAt: nowLocalDT()
+    });
+
+    // 该版本标为计划外 → 生成预期事项，日期与新版本计划完成日期一致
+    const expectedItem = verUnplanned ? ensureUnplannedExpectedItem(data, task, verNo, newEnd) : null;
+    if (expectedItem) expectedItem.date = newEnd;
+
+    // 升版证明附件：勾选计划外时归档到该预期事项，否则归档到版本记录
+    const files = _pendingFiles.slice();
+    if (files.length > 0 && hasArchivePath()) {
+      try {
+        let host = expectedItem;
+        if (host) {
+          verRec.attachmentItemId = host.id;
+        } else {
+          host = { id: genId(), date: dOnly(verDate) };
+          verRec.attachmentHost = host;
+        }
+        const saved = await saveAttachmentsToDisk(host, files);
+        if (saved.length) {
+          if (expectedItem) expectedItem.attachments = (expectedItem.attachments || []).concat(saved);
+          else verRec.attachments = saved;
+        }
+      } catch (e) {
+        showToast('升版证明附件保存失败：' + ((e && e.message) || '未知错误'), 'error');
+      }
+    }
+
+    syncCompletionFrozenRecords(task);
+    recalcTaskEndDate(task);
+    saveData(data);
+    closeModal();
+    showToast(`已新增版本 ${verNo}`);
+    renderTasks();
+  } finally {
+    _versionSaving = false;
+    if (_verSaveBtn) _verSaveBtn.disabled = false;
   }
-
-  task.delayRecords = task.delayRecords || [];
-  task.delayRecords.push({
-    id: genId(),
-    type: 'version',
-    version: verNo,
-    trigger,
-    date: verDate,
-    adjustToDate: newEnd,
-    previousEndDate: prevBaseline,
-    reason: note || ('新版本 ' + verNo),
-    versionReason: note || trigger,
-    newEndDate: '',
-    createdAt: nowLocalDT()
-  });
-
-  // 该版本标为计划外 → 为它单独生成预期事项（与旧版本各自独立）
-  if (verUnplanned) ensureUnplannedExpectedItem(data, task, verNo);
-  syncCompletionFrozenRecords(task);
-  recalcTaskEndDate(task);
-  saveData(data);
-  closeModal();
-  showToast(`已新增版本 ${verNo}`);
-  renderTasks();
 }
 
 function editTaskVersion(taskId, version) {
@@ -3538,6 +3622,9 @@ function saveTaskVersionEdit(taskId, version) {
       r.date = v.date; r.adjustToDate = v.plannedEndDate; r.versionReason = v.reason; r.reason = v.reason || r.reason;
     }
   });
+  // 该版本的预期临时事项日期跟随新版计划完成日期
+  const expItem = (data.tempItems || []).find(it => it.sourceTaskId === task.id && (it.version || 'R0') === version);
+  if (expItem && expItem.status === 'planned') expItem.date = v.plannedEndDate;
   recalcTaskEndDate(task);
   saveData(data);
   closeModal();
@@ -3572,6 +3659,32 @@ function deleteTaskVersion(taskId, version) {
   renderTasks();
 }
 
+function versionAttachmentsHtml(data, task, v) {
+  const chips = [];
+  if (v.attachmentItemId) {
+    const it = (data.tempItems || []).find(x => x.id === v.attachmentItemId);
+    if (it && it.attachments && it.attachments.length) {
+      it.attachments.forEach(a => chips.push(
+        `<span class="attachment-badge" style="cursor:pointer; display:inline-block;" onclick="showTempItemDetail('${it.id}')" title="点击查看该版预期事项的附件">📎 ${esc(a.name)}</span>`
+      ));
+    }
+  }
+  if (v.attachments && v.attachments.length) {
+    v.attachments.forEach(a => chips.push(
+      `<span class="attachment-badge" style="cursor:pointer; display:inline-block;" onclick="openVersionAttachment('${task.id}',${jsArg(v.version)},${jsArg(a.name)})" title="点击打开升版证明附件">📎 ${esc(a.name)}</span>`
+    ));
+  }
+  return chips.length ? `<div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">${chips.join('')}</div>` : '';
+}
+
+async function openVersionAttachment(taskId, version, filename) {
+  const data = loadData();
+  const task = data.tasks.find(t => t.id === taskId);
+  const v = task && (task.versions || []).find(x => x.version === version);
+  if (!v || !v.attachmentHost) { showToast('未找到该版本的附件目录', 'error'); return; }
+  await openAttachment(v.attachmentHost, filename);
+}
+
 function showTaskVersions(taskId) {
   const data = loadData();
   const task = data.tasks.find(t => t.id === taskId);
@@ -3581,6 +3694,7 @@ function showTaskVersions(taskId) {
     <div class="version-node">
       <div class="version-node-title">${escAttr(v.version)} ${v.version === task.currentVersion ? '（当前）' : ''} · ${escAttr(v.reason || v.trigger || '')}${v.unplanned ? `<span class="unplanned-tag clickable" title="点击打开该版本的预期临时事项" onclick="openUnplannedItemFromTask('${taskId}',${jsArg(v.version)})">计划外</span>` : (v.unplannedAdjusted ? '<span class="unplanned-tag adjusted">计划已调整</span>' : '')}</div>
       <div class="version-node-meta">版本日期 ${formatDate(v.date)} · 计划完成 ${formatDate(v.plannedEndDate)}${v.closedAt ? ' · 封存 ' + formatDate(v.closedAt) : ''}</div>
+      ${versionAttachmentsHtml(data, task, v)}
       <div style="margin-top:6px;"><button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}',${jsArg(v.version)})">编辑</button></div>
     </div>`).join('');
   openModal(`
@@ -4264,11 +4378,13 @@ function renderPendingFiles() {
     list.innerHTML = '';
     return;
   }
+  // 升版弹窗的证明附件不需要 OCR 回填（会误填临时事项表单）
+  const isVersionForm = !!document.getElementById('mVerEnd');
   list.innerHTML = _pendingFiles.map(function(f, idx) {
     return '<div class="file-chip">' +
-      '<span class="file-chip-name" title="' + f.name + '">📎 ' + f.name + '</span>' +
+      '<span class="file-chip-name" title="' + esc(f.name) + '">📎 ' + esc(f.name) + '</span>' +
       '<span class="file-chip-size">' + formatFileSize(f.size) + '</span>' +
-      '<button class="file-chip-ocr" onclick="ocrPendingFile(' + idx + ')" title="智能识别会议主题 / 日期 / 时长">🤖</button>' +
+      (isVersionForm ? '' : '<button class="file-chip-ocr" onclick="ocrPendingFile(' + idx + ')" title="智能识别会议主题 / 日期 / 时长">🤖</button>') +
       '<button class="file-chip-remove" onclick="removePendingFile(' + idx + ')" title="移除">×</button>' +
       '</div>';
   }).join('');
@@ -6006,7 +6122,7 @@ function renderDelayItems() {
     info.textContent = `第 ${currentPage} / ${totalPages} 页，共 ${combined.length} 条`;
   }
 
-  let html = '<table><thead><tr><th>类型</th><th>日期</th><th>记录ID</th><th>时长/处理</th><th style="width:220px; min-width:200px;">说明</th><th style="width:130px;">导致延期</th><th>影响任务</th><th>附件</th><th>操作</th></tr></thead><tbody>';
+  let html = '<table data-zoom-skip="1"><thead><tr><th>类型</th><th>日期</th><th>记录ID</th><th>时长/处理</th><th>说明</th><th>导致延期</th><th>影响任务</th><th>附件</th><th>操作</th></tr></thead><tbody>';
   pageItems.forEach(item => {
     const isDelivery = item._src === 'delivery';
     const plannedItem = item.status === 'planned';
