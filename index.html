@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self' file: data:; connect-src 'self' file: blob: data: https://cdn.jsdelivr.net https://api.github.com https://raw.githubusercontent.com https://objects.githubusercontent.com https://tessdata.projectnaptha.com; worker-src 'self' blob:; frame-src 'self' file: blob:; object-src 'none'; base-uri 'none'">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📋</text></svg>">
 <title>项目任务与临时事项管理</title>
 <style>
@@ -39,13 +40,14 @@ html, body { height: 100%; }
 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); scrollbar-gutter: stable; display: flex; flex-direction: column; height: calc(100vh / var(--zoom-scale, 1)); overflow: hidden; }
 .app-header { background: var(--primary); color: white; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
 .app-header h1 { font-size: 18px; font-weight: 600; }
-.data-status-inline { font-size: 11px; color: #fff; white-space: nowrap; flex-shrink: 0; }
+.data-status-inline { font-size: 12px; color: #fff; white-space: nowrap; flex-shrink: 0; background: rgba(0,0,0,.18); padding: 2px 9px; border-radius: 10px; }
 /* 页面缩放由脚本按内容自动计算，顶栏不再提供手动控件 */
 /* GitHub 自动同步状态（顶栏）：显示最近一次静默上传结果 */
 .header-status-group { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.gh-auto-status { font-size: 11px; color: rgba(255,255,255,.92); white-space: nowrap; flex-shrink: 0; margin-left: 14px; }
+.gh-auto-status { font-size: 12px; color: #fff; white-space: nowrap; flex-shrink: 0; margin-left: 6px; }
+.gh-auto-status:not(:empty) { background: rgba(0,0,0,.18); padding: 2px 9px; border-radius: 10px; }
 .gh-auto-status.err { color: #ffd7d7; }
-.gh-auto-status.busy { color: rgba(255,255,255,.75); }
+.gh-auto-status.busy { color: rgba(255,255,255,.9); }
 .tab-bar { display: flex; align-items: center; justify-content: space-between; background: var(--bg-white); border-bottom: 1px solid var(--border); padding: 0 24px; flex-shrink: 0; }
 .tab-btns { display: flex; }
 .tab-btn { padding: 10px 20px; border: none; background: none; cursor: pointer; font-size: 14px; color: var(--text-secondary); border-bottom: 3px solid transparent; transition: all 0.2s; }
@@ -220,7 +222,19 @@ tr:hover { background: var(--bg-light); }
 .modal-close:hover { color: var(--text); }
 
 .filter-bar { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; align-items: flex-end; flex-shrink: 0; }
-.filter-bar .form-group { min-width: 120px; }
+.filter-bar .form-group { min-width: 120px; flex: 1 1 160px; }
+/* 任务页筛选条：搜索框与下拉筛选统一宽度、统一高度，标签基线对齐 */
+#tab-tasks .filter-bar .form-group { flex: 1 1 180px; }
+#tab-tasks .filter-bar .form-group > input,
+#tab-tasks .filter-bar .dropdown-trigger {
+  box-sizing: border-box; width: 100%; height: 36px; padding: 0 12px;
+  font-size: 14px; line-height: 20px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--bg-white);
+}
+#tab-tasks .filter-bar .form-group > input:focus { border-color: var(--primary); }
+#tab-tasks .filter-bar .dropdown-filter { display: block; width: 100%; }
+#tab-tasks .filter-bar .dropdown-trigger { display: flex; align-items: center; min-width: 0; padding-right: 28px; }
+#tab-tasks .filter-bar .form-group > label { margin-bottom: 6px; line-height: 16px; }
 /* 分页条：允许换行，按钮不压缩文字（小窗口下不再竖排） */
 .pagination-bar { flex-wrap: wrap; row-gap: 8px; }
 .pagination-bar > div { flex-wrap: wrap; row-gap: 8px; }
@@ -284,6 +298,9 @@ tr:hover { background: var(--bg-light); }
 .project-group.plan-editing td { background:#fffdf5; }
 .project-attr-select { padding: 4px 6px; font-size: 13px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-white); cursor: pointer; max-width: 110px; }
 
+#taskList, #delayList, #reviewList { overflow-x: auto; }
+#taskList table, #delayList > table, #reviewList table { min-width: 900px; }
+.project-group table { min-width: 1020px; }
 .empty-state { text-align: center; padding: 40px; color: var(--text-muted); }
 .empty-state p { margin-bottom: 12px; }
 
@@ -538,7 +555,7 @@ try {
     var _zl = JSON.parse(localStorage.getItem('tm-zoom-last') || '{}') || {};
     if (_zl[_ztab] > 0) _zs = _zl[_ztab];
   }
-  _zs = Math.max(0.5, Math.min(1.2, Math.round(_zs * 100) / 100));
+  _zs = Math.max(0.70, Math.min(1.2, Math.round(_zs * 100) / 100));
   if (_zs !== 1) document.documentElement.style.zoom = String(_zs);
   // 同步缩放系数：body 高度按 100vh / 该系数，避免缩放后页面下方露底
   if (_zs !== 1) document.documentElement.style.setProperty('--zoom-scale', String(_zs));
@@ -558,12 +575,12 @@ try {
 </div>
 
 <div class="tab-bar">
-  <div class="tab-btns">
-    <button class="tab-btn active" onclick="switchTab('tasks')">任务管理</button>
-    <button class="tab-btn" onclick="switchTab('delays')">延期记录</button>
-    <button class="tab-btn" onclick="switchTab('heatmap')">趋势图</button>
-    <button class="tab-btn" onclick="switchTab('review')">汇总</button>
-    <button class="tab-btn" onclick="switchTab('data')">数据管理</button>
+  <div class="tab-btns" role="tablist" aria-label="主功能导航">
+    <button class="tab-btn active" role="tab" aria-selected="true" onclick="switchTab('tasks')">任务管理</button>
+    <button class="tab-btn" role="tab" aria-selected="false" onclick="switchTab('delays')">延期记录</button>
+    <button class="tab-btn" role="tab" aria-selected="false" onclick="switchTab('heatmap')">趋势图</button>
+    <button class="tab-btn" role="tab" aria-selected="false" onclick="switchTab('review')">汇总</button>
+    <button class="tab-btn" role="tab" aria-selected="false" onclick="switchTab('data')">数据管理</button>
   </div>
   <div id="taskStats" class="stats-grid stats-grid-compact"></div>
 </div>
@@ -574,11 +591,12 @@ try {
     <span class="proj-nav-title">项目导航</span>
   </div>
   <div class="proj-nav-search">
-    <input type="text" id="projNavSearch" placeholder="搜索项目号或名称…" oninput="renderProjNav()">
+    <input type="text" id="projNavSearch" aria-label="搜索项目导航" placeholder="搜索项目号或名称…" oninput="renderProjNav()">
   </div>
   <div class="proj-nav-list" id="projNavList"></div>
+  <div class="proj-nav-hint">数字 = 未完成/总数 · 可拖动排序</div>
 </aside>
-<button class="proj-nav-toggle" id="projNavToggle" onclick="toggleProjNav()" title="折叠项目导航"></button>
+<button class="proj-nav-toggle" id="projNavToggle" onclick="toggleProjNav()" title="折叠/展开项目导航" aria-label="折叠或展开项目导航"></button>
 
 <!-- Tab 1: 任务管理 -->
 <div id="tab-tasks" class="tab-content active">
@@ -594,7 +612,7 @@ try {
     <div class="filter-bar">
       <div class="form-group">
         <label>搜索任务</label>
-        <input type="text" id="taskSearchInput" placeholder="输入项目号、项目名称或任务名称..." oninput="renderTasks()" style="padding:8px 12px; border:1px solid var(--border); border-radius:6px; font-size:14px; outline:none; width:320px;">
+        <input type="text" id="taskSearchInput" aria-label="搜索任务" placeholder="输入项目号、项目名称或任务名称..." oninput="renderTasks()">
       </div>
       <div class="form-group">
         <label>项目筛选</label>
@@ -608,14 +626,14 @@ try {
         <label>项目属性</label>
         <div class="dropdown-filter" id="filterProjectAttr"></div>
       </div>
-      <div class="form-group" style="justify-content:flex-end;">
+      <div class="form-group" style="justify-content:flex-end; flex:0 0 auto; min-width:0;">
         <label>&nbsp;</label>
         <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; font-weight:400; color:var(--text);">
           <input type="checkbox" id="hideCompletedProjects" checked onchange="onHideCompletedChange()"> 隐藏已完成项目
         </label>
       </div>
     </div>
-    <div id="taskList" style="flex:1; overflow-y:auto; min-height:0;"></div>
+    <div id="taskList" style="flex:1; overflow:auto; min-height:0;"></div>
   </div>
 </div>
 
@@ -624,7 +642,7 @@ try {
   <div class="card">
     <div class="filter-bar" style="padding:12px 0; margin-bottom:0; flex-shrink:0; align-items:center;">
       <div class="form-group" style="min-width:90px; flex:0; margin-bottom:0;">
-        <select id="delayTypeFilter" onchange="setDelayCurrentPage(1); renderDelayItems()" style="width:110px;" title="类型筛选">
+        <select id="delayTypeFilter" aria-label="按类型筛选" onchange="setDelayCurrentPage(1); renderDelayItems()" style="width:110px;" title="类型筛选">
           <option value="all">全部类型</option>
           <option value="expected">预期事件</option>
           <option value="deliveryExpected">预期交付件</option>
@@ -638,9 +656,9 @@ try {
       </div>
     </div>
     <div style="padding:0 0 12px; flex-shrink:0;">
-      <input type="text" id="delaySearchInput" placeholder="搜索描述 / 记录ID / 任务名..." oninput="setDelayCurrentPage(1); renderDelayItems()" style="padding:8px 12px; border:1px solid var(--border); border-radius:6px; font-size:14px; outline:none; width:100%; box-sizing:border-box;">
+      <input type="text" id="delaySearchInput" aria-label="搜索延期记录" placeholder="搜索描述 / 记录ID / 任务名..." oninput="setDelayCurrentPage(1); renderDelayItems()" style="padding:8px 12px; border:1px solid var(--border); border-radius:6px; font-size:14px; outline:none; width:100%; box-sizing:border-box;">
     </div>
-    <div id="delayList" style="flex:1; overflow-y:auto; min-height:0;"></div>
+    <div id="delayList" style="flex:1; overflow:auto; min-height:0;"></div>
     <div class="pagination-bar" style="padding:10px 0; border-top:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; flex-shrink:0; gap:12px;">
       <div style="font-size:13px; color:var(--text-secondary);">
         <span id="delayPageInfo">第 1 / 1 页，共 0 条</span>
@@ -656,7 +674,7 @@ try {
   </div>
 </div>
 
-<!-- Tab 4: 汇总 -->
+<!-- Tab 4: 汇总（周期汇报 / 延期影响） -->
 <div id="tab-review" class="tab-content">
   <div class="card">
     <div class="card-header">
@@ -702,11 +720,11 @@ try {
       </div>
     </div>
     <div id="summaryStats" class="stats-grid"></div>
-    <div id="reviewList" style="flex:1; overflow-y:auto; min-height:0;"></div>
+    <div id="reviewList" style="flex:1; overflow:auto; min-height:0;"></div>
   </div>
 </div>
 
-<!-- Tab 2.5: 延期热力图（月视图） -->
+<!-- Tab 3: 趋势图（延期热力图 月视图/年视图） -->
 <div id="tab-heatmap" class="tab-content">
   <div class="card">
     <div class="card-header">
@@ -749,7 +767,7 @@ try {
   </div>
 </div>
 
-<!-- Tab 4: 数据管理 -->
+<!-- Tab 5: 数据管理 -->
 <div id="tab-data" class="tab-content">
   <div class="card">
     <div class="card-header">
@@ -777,7 +795,6 @@ try {
         导入数据 (JSON)
         <input type="file" accept=".json" onchange="importData(event)" style="display:none;">
       </label>
-      <button class="btn btn-danger" onclick="clearAllData()">清空所有数据</button>
     </div>
     <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:12px;">
       <button class="btn btn-outline" onclick="exportExcel()">导出 Excel</button>
@@ -831,7 +848,7 @@ try {
       <div class="form-group" style="justify-content:flex-end;">
         <label>&nbsp;</label>
         <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; font-weight:400; color:var(--text); white-space:nowrap;">
-          <input type="checkbox" id="ghRemember" onchange="ghSaveConfig()"> 记住令牌（存本机浏览器）
+          <input type="checkbox" id="ghRemember" onchange="ghSaveConfig()"> 记住令牌（长期保存在本机浏览器）
         </label>
       </div>
       <div class="form-group" style="justify-content:flex-end;">
@@ -851,18 +868,29 @@ try {
     <div id="ghStatus" style="font-size:12px; color:#666; min-height:18px;">尚未同步。</div>
     <p style="font-size:11px; color:var(--text-muted); margin-top:10px;">
       令牌准备：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，选中私有仓库 <code>task-data</code>，
-      勾选 <code>Contents: Read and write</code>。令牌仅保存在本机（默认不落盘，勾选「记住」才存），不会写进导出的数据文件。
+      勾选 <code>Contents: Read and write</code>。令牌不会写进导出的数据文件；勾选「记住令牌」后长期保存在本机浏览器（localStorage），
+      换设备或清除浏览器数据后需重新填写。
     </p>
     <p style="font-size:11px; color:var(--text-muted); margin-top:6px;">
       附件同步：附件本体存到 <code>TaskManager/attachments/&lt;事项ID&gt;/&lt;文件名&gt;</code>，数据文件只保留清单。上传需已授权本地存档目录；单附件上限 20MB，超限会跳过并在状态行提示。
     </p>
   </div>
 
+  <div class="card" style="margin-top:16px; border:1px solid #f1c6cb;">
+    <div class="card-header">
+      <span class="card-title" style="color:var(--danger);">危险操作</span>
+    </div>
+    <p style="font-size:12px; color:var(--text-muted); margin-bottom:12px;">
+      清空所有本地数据（任务、临时事项、交付件更新、项目属性与自定义排序）。操作后仅本次会话内可点顶部「↩ 撤回」恢复，刷新页面后不可恢复；执行前建议先导出 JSON 备份。
+    </p>
+    <button class="btn btn-danger" onclick="clearAllData()">清空所有数据</button>
+  </div>
+
 </div>
 
 <!-- Modal -->
-<div class="modal-overlay" id="modalOverlay">>
-  <div class="modal" id="modalContent"></div>
+<div class="modal-overlay" id="modalOverlay">
+  <div class="modal" id="modalContent" role="dialog" aria-modal="true" aria-label="对话框" tabindex="-1"></div>
 </div>
 
 <script src="ocr-assets.js"></script>
@@ -872,16 +900,59 @@ const STORAGE_KEY = 'task-temp-manager';
 const PROJECT_ATTRS = ['售前', '售中', '售后'];
 const PROJECT_ATTR_FILTERS = ['未设置'].concat(PROJECT_ATTRS);
 
-function loadData() {
+// 统一 HTML 转义：文本节点与带引号的属性值都安全（含单引号、反引号）
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/`/g, '&#96;');
+}
+// 旧名保留为别名，避免遗漏调用点
+function escAttr(s) { return esc(s); }
+// 把任意字符串安全地作为 JS 字符串字面量嵌入双引号 HTML 属性中的内联事件处理器：
+// 例：onclick="fn(${jsArg(name)})" → onclick="fn(&quot;O'Neil&quot;)"
+function jsArg(v) {
+  const json = JSON.stringify(v == null ? '' : String(v))
+    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return esc(json);
+}
+
+// 全局错误兜底：脚本异常不再静默，至少给出可见提示（保留控制台堆栈）
+window.addEventListener('error', function (e) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    if (e && e.message && /ResizeObserver/.test(e.message)) return;
+    showToast('页面脚本出错：' + (e.message || '未知错误'), 'error');
+  } catch (_) {}
+});
+window.addEventListener('unhandledrejection', function (e) {
+  try {
+    const msg = e && e.reason && (e.reason.message || e.reason);
+    showToast('操作失败：' + (msg || '未知错误'), 'error');
+  } catch (_) {}
+});
+
+// 解析失败时保留原始损坏内容（备份键），避免被后续保存无声覆盖
+const CORRUPT_BACKUP_KEY = STORAGE_KEY + '-corrupt-backup';
+let _loadFailureRaw = null;
+let _loadErrorNotified = false;
+
+function loadData() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { tasks: [], tempItems: [], deliveryItems: [], holidays: [] };
     var data = JSON.parse(raw);
+    if (!data || typeof data !== 'object') throw new Error('数据格式无效');
     // Normalize: ensure all expected keys exist (backward compat with old exports)
-    if (!data.tasks) data.tasks = [];
-    if (!data.tempItems) data.tempItems = [];
-    if (!data.deliveryItems) data.deliveryItems = [];
-    if (!data.holidays) data.holidays = [];
+    if (!Array.isArray(data.tasks)) data.tasks = [];
+    if (!Array.isArray(data.tempItems)) data.tempItems = [];
+    if (!Array.isArray(data.deliveryItems)) data.deliveryItems = [];
+    if (!Array.isArray(data.holidays)) data.holidays = [];
+    // 读取成功：清除之前的失败标记
+    _loadFailureRaw = null;
     // Migrate legacy delivery items (single affected list) to dual-impact schema
     data.deliveryItems.forEach(d => {
       if (!d.blockImpactType && !d.processImpactType) {
@@ -912,20 +983,46 @@ function loadData() {
       if (!t.currentVersion) t.currentVersion = 'R0';
     });
     return data;
-  } catch { return { tasks: [], tempItems: [], deliveryItems: [], holidays: [] }; }
+  } catch (e) {
+    // 解析失败：保留损坏原文（备份到独立键，不覆盖主键），并提示用户；不会悄悄把空数据写回
+    if (raw) {
+      _loadFailureRaw = raw;
+      try {
+        if (localStorage.getItem(CORRUPT_BACKUP_KEY) !== raw) localStorage.setItem(CORRUPT_BACKUP_KEY, raw);
+      } catch (_) {}
+    }
+    if (!_loadErrorNotified) {
+      _loadErrorNotified = true;
+      setTimeout(function () {
+        try { showToast('本地数据解析失败：原始内容已备份到 ' + CORRUPT_BACKUP_KEY + '，请先到「数据管理」导出备份排查', 'error'); } catch (_) {}
+      }, 0);
+    }
+    return { tasks: [], tempItems: [], deliveryItems: [], holidays: [] };
+  }
 }
 
 function saveData(data) {
   // 撤销快照：记录操作前状态（所有经 saveData 的写操作均可撤回）
+  let pushedSnapshot = false;
   try {
     const prevRaw = localStorage.getItem(STORAGE_KEY);
     if (prevRaw) {
       undoStack.push({ time: Date.now(), data: JSON.parse(prevRaw) });
       if (undoStack.length > 30) undoStack.shift();
+      pushedSnapshot = true;
       updateUndoButton();
     }
   } catch (e) {}
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch (e) {
+    // 配额满 / 隐私模式禁用存储：回滚快照并明确告知，避免"点保存没反应"
+    if (pushedSnapshot) { try { undoStack.pop(); } catch (_) {} }
+    try { updateUndoButton(); } catch (_) {}
+    const reason = (e && (e.name || e.message)) || '未知错误';
+    try { showToast('保存失败：浏览器本地存储不可用或空间不足（' + reason + '），本次修改尚未落盘', 'error'); } catch (_) {}
+    return false;
+  }
   updateDataStatus();
   // 数据变更后按最新的事项开始时间/处理时长重新分摊趋势图（首日容量取决于开始时间）
   try {
@@ -934,12 +1031,15 @@ function saveData(data) {
   } catch (e) {}
   // GitHub 自动静默同步：调度一次（连续编辑会合并，见 scheduleGhAutoSync）
   try { scheduleGhAutoSync(); } catch (e) {}
+  return true;
 }
 
 function updateDataStatus() {
   const data = loadData();
-  document.getElementById('dataStatus').textContent = `任务 ${data.tasks.length} 条 | 临时事项 ${data.tempItems.length} 条 | 交付件更新 ${data.deliveryItems.length} 条`;
-  document.getElementById('dataCount').textContent = `${data.tasks.length} 条任务，${data.tempItems.length} 条临时事项，${data.deliveryItems.length} 条交付件更新`;
+  let warn = '';
+  if (_loadFailureRaw) warn = ' ⚠ 本地数据解析失败，已备份原始内容，暂显示为空';
+  document.getElementById('dataStatus').textContent = `任务 ${data.tasks.length} 条 | 临时事项 ${data.tempItems.length} 条 | 交付件更新 ${data.deliveryItems.length} 条${warn}`;
+  document.getElementById('dataCount').textContent = `${data.tasks.length} 条任务，${data.tempItems.length} 条临时事项，${data.deliveryItems.length} 条交付件更新${warn}`;
 }
 
 function genId() {
@@ -974,12 +1074,28 @@ let undoStack = [];
 function undoLastAction() {
   if (!undoStack.length) { showToast('没有可撤回的操作', 'info'); return; }
   const snap = undoStack.pop();
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(snap.data)); } catch (e) {}
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(snap.data));
+  } catch (e) {
+    undoStack.push(snap);
+    updateUndoButton();
+    showToast('撤回失败：本地存储不可用或空间不足', 'error');
+    return;
+  }
   updateDataStatus();
   updateUndoButton();
+  // 完整刷新受影响的视图（任务 / 临时事项 / 交付件 / 延期记录 / 侧栏 / 当前激活的汇总或趋势页）
   try { renderTasks(); } catch (e) {}
   try { renderTempItems(); } catch (e) {}
   try { renderDeliveryItems(); } catch (e) {}
+  try { renderDelayItems(); } catch (e) {}
+  try { renderProjNav(); } catch (e) {}
+  try {
+    if (document.getElementById('tab-review') && document.getElementById('tab-review').classList.contains('active')) renderReview();
+    if (document.getElementById('tab-heatmap') && document.getElementById('tab-heatmap').classList.contains('active')) renderHeatmap();
+  } catch (e) {}
+  // 与 saveData 一致：撤回也是一次数据变更，需触发自动同步调度
+  try { scheduleGhAutoSync(); } catch (e) {}
   showToast('已撤回上一步操作');
 }
 function updateUndoButton() {
@@ -1060,27 +1176,40 @@ function dOnly(d) {
   return (d || '').slice(0, 10);
 }
 
-// Normalize various date formats to YYYY-MM-DD, returns '' if unrecognized
+// 校验并输出 YYYY-MM-DD；不合法返回 ''
+function _validYMD(y, m, d) {
+  y = parseInt(y, 10); m = parseInt(m, 10); d = parseInt(d, 10);
+  if (!(y >= 1900 && y <= 2999) || !(m >= 1 && m <= 12) || !(d >= 1 && d <= 31)) return '';
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return '';
+  return String(y) + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+}
+
+// Normalize various date formats to YYYY-MM-DD, returns '' if unrecognized or invalid (e.g. 2024-02-31)
 function normalizeDate(str) {
   if (!str || typeof str !== 'string') return '';
   var s = str.trim();
   // Already YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return _validYMD(m[1], m[2], m[3]);
   // YYYY/MM/DD or YYYY.MM.DD
-  var m = s.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/);
-  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  m = s.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/);
+  if (m) return _validYMD(m[1], m[2], m[3]);
   // YYYY年MM月DD日
-  m = s.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日$/);
-  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
-  // MM/DD/YYYY or MM-DD-YYYY
+  m = s.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日?$/);
+  if (m) return _validYMD(m[1], m[2], m[3]);
+  // A/B/YYYY：默认按 MM/DD/YYYY；若第一位 > 12 则按 DD/MM/YYYY；最终必须通过日历校验
   m = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
-  if (m) return m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0');
+  if (m) {
+    var a = parseInt(m[1], 10), b = parseInt(m[2], 10), y = m[3];
+    if (a > 12 && b <= 12) return _validYMD(y, b, a); // DD/MM/YYYY
+    if (b > 12 && a <= 12) return _validYMD(y, a, b); // MM/DD/YYYY
+    if (a <= 12 && b <= 12) return _validYMD(y, a, b); // 歧义时按 MM/DD（与历史行为一致）
+    return '';
+  }
   // DD.MM.YYYY
   m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-  if (m) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
-  // DD/MM/YYYY
-  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (m) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  if (m) return _validYMD(m[3], m[2], m[1]);
   return '';
 }
 
@@ -1286,29 +1415,6 @@ async function saveAttachmentsToDisk(item, files) {
   return saved;
 }
 
-// List files in an item's archive subfolder
-async function listAttachments(item) {
-  var dir = await resolveArchiveDir(item, false);
-  if (!dir) return [];
-  try {
-    var subDir = dir.handle;
-    var result = [];
-    var entries = subDir.values();
-    var entry = await entries.next();
-    while (!entry.done) {
-      var fileHandle = entry.value;
-      if (fileHandle.kind === 'file') {
-        var f = await fileHandle.getFile();
-        result.push({ name: f.name, size: f.size, type: f.type });
-      }
-      entry = await entries.next();
-    }
-    return result;
-  } catch (e) {
-    return [];
-  }
-}
-
 // Delete an item's archive subfolder
 async function deleteAttachmentsFolder(item) {
   var dir = await resolveArchiveDir(item, false);
@@ -1437,35 +1543,31 @@ let holidaysLoaded = false;
 
 // 从 CDN 加载官方节假日数据
 async function loadHolidaysFromAPI() {
-  const allHolidays = new Set();
-  const allMakeup = new Set();
-
+  // 官方数据按年整体替换该年的预估数据（不能只并集：并集永远覆盖不了 fallback 里的错误预估）。
+  // 只有成功拉到数据的年份才替换；未拉到的年份继续保留本地预估。
+  const loadedYears = [];
   for (const year of HOLIDAY_YEARS) {
     try {
       const resp = await fetch(`${HOLIDAY_API_BASE}/${year}.json`);
       if (!resp.ok) continue;
       const data = await resp.json();
       if (!data.days || data.days.length === 0) continue;
-
+      const prefix = year + '-';
+      Array.from(HOLIDAYS).forEach(d => { if (d.startsWith(prefix)) HOLIDAYS.delete(d); });
+      Array.from(MAKEUP_WORKDAYS).forEach(d => { if (d.startsWith(prefix)) MAKEUP_WORKDAYS.delete(d); });
       for (const day of data.days) {
-        if (day.isOffDay) {
-          allHolidays.add(day.date);
-        } else {
-          allMakeup.add(day.date);
-        }
+        if (day.isOffDay) HOLIDAYS.add(day.date); else MAKEUP_WORKDAYS.add(day.date);
       }
+      loadedYears.push(year);
     } catch (e) {
       console.warn(`Failed to load holidays for ${year}:`, e);
     }
   }
-
-  if (allHolidays.size > 0 || allMakeup.size > 0) {
-    // 合并 CDN 真实数据到已初始化的 fallback 集合，保留未来年份的预估数据
-    allHolidays.forEach(d => HOLIDAYS.add(d));
-    allMakeup.forEach(d => MAKEUP_WORKDAYS.add(d));
+  if (loadedYears.length > 0) {
     holidaysLoaded = true;
-    console.log('节假日数据已从国务院公告加载');
+    console.log('节假日数据已从国务院公告加载，替换年份：' + loadedYears.join(', '));
   }
+  return loadedYears.length > 0;
 }
 
 function isWorkingDay(dateStr) {
@@ -1586,11 +1688,9 @@ function addWorkingDays(dateStr, workDays) {
 const ZOOM_KEY = 'tm-zoom-targets';          // 手动模式：{标签页: 目标布局宽度}
 const ZOOM_AUTO_OFF = 'tm-zoom-auto-off';    // 手动模式标记：[标签页...]
 const ZOOM_LAST = 'tm-zoom-last';            // 上次自动结果：{标签页: 缩放}（首屏预设用）
-const ZOOM_MIN = 0.5, ZOOM_MAX = 1.2;
+const ZOOM_MIN = 0.70, ZOOM_MAX = 1.2; // 下限 70%，更窄时改为表格横向滚动
 function zoomLoadTargets() { try { return JSON.parse(localStorage.getItem(ZOOM_KEY) || '{}') || {}; } catch (e) { return {}; } }
-function zoomSaveTargets(t) { try { localStorage.setItem(ZOOM_KEY, JSON.stringify(t)); } catch (e) {} }
 function zoomManualTabs() { try { return JSON.parse(localStorage.getItem(ZOOM_AUTO_OFF) || '[]') || []; } catch (e) { return []; } }
-function zoomSaveManualTabs(arr) { try { localStorage.setItem(ZOOM_AUTO_OFF, JSON.stringify(arr)); } catch (e) {} }
 function zoomSaveLast(tab, scale) { try { const o = JSON.parse(localStorage.getItem(ZOOM_LAST) || '{}') || {}; if (o[tab] === scale) return; o[tab] = scale; localStorage.setItem(ZOOM_LAST, JSON.stringify(o)); } catch (e) {} }
 function zoomWinWidth() { return window.outerWidth || (window.screen && window.screen.width) || 1920; }
 function zoomCurrentTab() {
@@ -1709,33 +1809,6 @@ function zoomVerifyFit(tab) {
     if (typeof updateNavTop === 'function') updateNavTop();
   }
 }
-// 手动微调：转为手动模式，按当前窗口宽度记住新的目标宽度
-function zoomStep(delta) {
-  const tab = zoomCurrentTab();
-  const cur = zoomGetScale();
-  const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round((cur + delta) * 100) / 100));
-  if (Math.abs(next - cur) < 0.001) return;
-  document.documentElement.style.zoom = next === 1 ? '' : String(next);
-  const targets = zoomLoadTargets();
-  if (next === 1) delete targets[tab]; else targets[tab] = Math.round(zoomWinWidth() / next);
-  zoomSaveTargets(targets);
-  const manual = zoomManualTabs();
-  if (manual.indexOf(tab) < 0) { manual.push(tab); zoomSaveManualTabs(manual); }
-  zoomUpdateUI(next);
-  if (typeof updateNavTop === 'function') updateNavTop();
-  showToast(`已缩放到 ${Math.round(next * 100)}%（手动），点百分比可恢复自动适配`);
-}
-// 复位：清除手动标记，回到自动适配
-function zoomReset() {
-  const tab = zoomCurrentTab();
-  const targets = zoomLoadTargets();
-  delete targets[tab];
-  zoomSaveTargets(targets);
-  const manual = zoomManualTabs().filter(t => t !== tab);
-  zoomSaveManualTabs(manual);
-  applyZoom(tab);
-  showToast('已恢复自动适配');
-}
 // 内容变化后（渲染完表格）自动重算缩放；rAF 合并，避免多次渲染重复测量
 var _zoomRaf = 0;
 function scheduleAutoZoom() {
@@ -1762,9 +1835,10 @@ const TAB_KEY = 'tm-active-tab';
 const TAB_NAMES = ['tasks', 'delays', 'heatmap', 'review', 'data'];
 function switchTab(name) {
   document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
-  document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(el => { el.classList.remove('active'); el.setAttribute('aria-selected', 'false'); });
   document.getElementById('tab-' + name).classList.add('active');
-  document.querySelectorAll('.tab-btn')[TAB_NAMES.indexOf(name)].classList.add('active');
+  const activeTabBtn = document.querySelectorAll('.tab-btn')[TAB_NAMES.indexOf(name)];
+  if (activeTabBtn) { activeTabBtn.classList.add('active'); activeTabBtn.setAttribute('aria-selected', 'true'); }
   // 记住当前标签页，刷新后回到同一页
   try { localStorage.setItem(TAB_KEY, name); } catch (e) {}
   if (name === 'tasks') renderTasks();
@@ -1785,16 +1859,36 @@ function restoreActiveTab() {
 }
 
 // ====== Modal ======
+let _modalLastFocus = null;
 function openModal(html, maxWidth) {
+  const overlay = document.getElementById('modalOverlay');
+  if (!overlay.classList.contains('active')) _modalLastFocus = document.activeElement;
   document.getElementById('modalContent').innerHTML = html;
   const modal = document.querySelector('#modalOverlay .modal');
   if (modal) modal.style.maxWidth = maxWidth || '';
-  document.getElementById('modalOverlay').classList.add('active');
+  overlay.classList.add('active');
+  // 焦点管理：打开弹窗后把焦点移到第一个可输入控件（没有则移到主按钮），避免焦点留在背景页
+  setTimeout(function () {
+    try {
+      const m = document.getElementById('modalContent');
+      if (!m) return;
+      const f = m.querySelector('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])')
+        || m.querySelector('button:not([disabled])') || m;
+      f.focus();
+    } catch (_) {}
+  }, 30);
 }
 function closeModal() {
-  _pendingDelayModalTaskId = null;
+  // 取消 / × / Esc 关闭时一并清理跨弹窗标记，避免残留状态影响后续无关操作
+  if (typeof _pendingDelayModalTaskId !== 'undefined') _pendingDelayModalTaskId = null;
+  if (typeof _pendingCompleteTaskId !== 'undefined') _pendingCompleteTaskId = null;
   _pendingFiles = [];
   document.getElementById('modalOverlay').classList.remove('active');
+  // 关闭后把焦点还给打开弹窗前的位置，方便键盘用户继续操作
+  if (_modalLastFocus && document.body.contains(_modalLastFocus)) {
+    try { _modalLastFocus.focus(); } catch (_) {}
+  }
+  _modalLastFocus = null;
 }
 
 // ====== Excel-Style Dropdown Filter ======
@@ -1987,12 +2081,27 @@ document.addEventListener('click', function() {
   var suggest = document.getElementById('projectSuggest');
   if (suggest) suggest.classList.remove('active');
 });
-// Escape key to close modal
+// 键盘：Escape 关闭弹窗；Tab 在弹窗内循环（焦点圈定）
 document.addEventListener('keydown', function(e) {
+  const overlay = document.getElementById('modalOverlay');
+  if (!overlay || !overlay.classList.contains('active')) return;
   if (e.key === 'Escape') {
-    if (document.getElementById('modalOverlay').classList.contains('active')) {
-      _pendingDelayModalTaskId = null;
-      closeModal();
+    _pendingDelayModalTaskId = null;
+    closeModal();
+    return;
+  }
+  if (e.key === 'Tab') {
+    const modal = document.getElementById('modalContent');
+    if (!modal) return;
+    const list = Array.prototype.slice.call(modal.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(function (el) { return el.offsetParent !== null; });
+    if (!list.length) { e.preventDefault(); modal.focus(); return; }
+    const first = list[0], last = list[list.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === modal)) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault(); first.focus();
     }
   }
 });
@@ -2058,7 +2167,7 @@ function renderProjNav() {
     const seq = order.indexOf(p) + 1; // 序号沿用总顺序，不因筛选重新编号
     const s = stat[p] || { open: 0, total: 0 };
     return `
-    <div class="proj-nav-item" draggable="true" data-project="${escAttr(p)}" title="${escAttr(p + (titles[p] ? ' · ' + titles[p] : '') + '（未完成 ' + s.open + ' 个，共 ' + s.total + ' 个任务，可拖动排序）')}">
+    <div class="proj-nav-item" draggable="true" tabindex="0" role="button" aria-label="${escAttr('定位到项目 ' + p + '（未完成 ' + s.open + ' 个，共 ' + s.total + ' 个任务）')}" data-project="${esc(p)}" title="${esc(p + (titles[p] ? ' · ' + titles[p] : '') + '（未完成 ' + s.open + ' 个，共 ' + s.total + ' 个任务，可拖动排序）')}">
       <span class="proj-nav-idx">${seq}</span>
       <span class="proj-nav-name">${escAttr(p)}${titles[p] ? ' · ' + escAttr(titles[p]) : ''}</span>
       <span class="proj-nav-count">${s.open}/${s.total}</span>
@@ -2129,6 +2238,14 @@ function bindProjNavDrag() {
   box.addEventListener('click', function (e) {
     const it = e.target.closest('.proj-nav-item');
     if (it) jumpToProject(it.dataset.project);
+  });
+  // 键盘可达：Enter / 空格 定位项目
+  box.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const it = e.target.closest('.proj-nav-item');
+    if (!it) return;
+    e.preventDefault();
+    jumpToProject(it.dataset.project);
   });
 }
 
@@ -2204,32 +2321,33 @@ function showTaskForm(taskId, projectName, projectTitle) {
     <div class="form-row">
       <div class="form-group">
         <label>项目号 *</label>
-        <input type="text" id="mTaskProject" value="${task ? task.projectName : (projectName || '')}" placeholder="如：PRJ-001" autocomplete="off" oninput="autoFillProjectTitle()" onkeydown="projectSuggestKeydown(event)">
+        <input type="text" id="mTaskProject" value="${esc(task ? task.projectName : (projectName || ''))}" placeholder="如：PRJ-001" autocomplete="off" oninput="autoFillProjectTitle()" onkeydown="projectSuggestKeydown(event)">
         <div class="project-suggest" id="projectSuggest"></div>
       </div>
       <div class="form-group">
         <label>项目名称</label>
-        <input type="text" id="mTaskProjectTitle" value="${task ? (task.projectTitle || '') : (projectTitle || '')}" placeholder="项目描述名称">
+        <input type="text" id="mTaskProjectTitle" value="${esc(task ? (task.projectTitle || '') : (projectTitle || ''))}" placeholder="项目描述名称">
       </div>
       <div class="form-group">
         <label>任务名称 *</label>
-        <input type="text" id="mTaskName" value="${task ? task.taskName : ''}" placeholder="任务描述">
+        <input type="text" id="mTaskName" value="${esc(task ? task.taskName : '')}" placeholder="任务描述">
       </div>
     </div>
     <div class="form-row">
       <div class="form-group">
-        <label>开始时间</label>
-        <input type="date" id="mTaskStart" value="${task ? dOnly(task.startDate) : dOnly(nowLocalDT())}">
+        <label>开始时间 *</label>
+        <input type="date" id="mTaskStart" value="${task ? dOnly(task.startDate) : dOnly(nowLocalDT())}" required>
       </div>
       <div class="form-group">
-        <label>计划完成时间</label>
-        <input type="date" id="mTaskEnd" value="${task ? dOnly(task.plannedEndDate) : ''}">
+        <label>计划完成时间 *</label>
+        <input type="date" id="mTaskEnd" value="${task ? dOnly(task.plannedEndDate) : ''}" required>
       </div>
       <div class="form-group">
         <label>任务状态</label>
-        <select id="mTaskStatus">
+        <select id="mTaskStatus" title="手动改状态会记一条状态变更记录；改成「已完成」会走完成弹窗填写实际完成时间">
           ${['未开始','进行中','已完成','已延期','暂停'].map(s => `<option value="${s}" ${task && task.status === s ? 'selected' : ''}>${s}</option>`).join('')}
         </select>
+        <span style="font-size:11px;color:var(--text-muted);">改为「已完成」会弹出完成时间确认</span>
       </div>
     </div>
     ${!task && projectName ? `
@@ -2243,7 +2361,7 @@ function showTaskForm(taskId, projectName, projectTitle) {
     </div>
     <div style="text-align:right; margin-top:16px;">
       <button class="btn btn-outline" onclick="closeModal()" style="margin-right:8px;">取消</button>
-      <button class="btn btn-primary" data-enter-submit onclick="saveTask('${taskId || ''}', '${projectName ? escAttr(projectName) : ''}')">保存</button>
+      <button class="btn btn-primary" data-enter-submit onclick="saveTask('${taskId || ''}', ${jsArg(projectName || '')})">保存</button>
     </div>
   `;
   openModal(html);
@@ -2294,9 +2412,9 @@ function autoFillProjectTitle() {
   
   var html = '';
   matches.forEach(function(m, i) {
-    html += '<div class="project-suggest-item" data-code="' + m.code + '" data-title="' + m.title + '" onclick="selectProjectSuggestion(this,event)" onmouseenter="this.classList.add(\'hl\')" onmouseleave="this.classList.remove(\'hl\')">' +
-      '<span class="project-suggest-code">' + m.code + '</span>' +
-      '<span class="project-suggest-title">' + (m.title || '-') + '</span>' +
+    html += '<div class="project-suggest-item" data-code="' + esc(m.code) + '" data-title="' + esc(m.title) + '" onclick="selectProjectSuggestion(this,event)" onmouseenter="this.classList.add(\'hl\')" onmouseleave="this.classList.remove(\'hl\')">' +
+      '<span class="project-suggest-code">' + esc(m.code) + '</span>' +
+      '<span class="project-suggest-title">' + esc(m.title || '-') + '</span>' +
       '</div>';
   });
   suggest.innerHTML = html;
@@ -2520,7 +2638,7 @@ function openUnplannedItemFromTask(taskId, version) {
     </div>
     <div style="text-align:right; margin-top:16px;">
       <button class="btn btn-outline" onclick="closeModal()" style="margin-right:8px;">取消</button>
-      <button class="btn btn-primary" onclick="rebuildUnplannedItemFromTask('${taskId}','${escAttr(ver)}')">重建并打开</button>
+      <button class="btn btn-primary" onclick="rebuildUnplannedItemFromTask('${taskId}',${jsArg(ver)})">重建并打开</button>
     </div>`;
   openModal(html);
 }
@@ -2563,7 +2681,9 @@ function copyTaskAsCsv(taskId) {
   if (!t) { showToast('任务不存在', 'error'); return; }
   // 含逗号/引号/换行的值需要加引号并转义
   const cell = v => {
-    const s = String(v == null ? '' : v);
+    let s = String(v == null ? '' : v);
+    // 防 Excel 公式注入：以 = + - @ 或制表符/回车开头的内容加前缀单引号，粘进 Excel 只当文本
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   const header = '项目号,项目名称,任务名称,开始时间,计划完成时间,状态';
@@ -2603,6 +2723,8 @@ function saveTask(taskId, projectName) {
   const isUnplanned = !!(unplannedEl && unplannedEl.checked);
 
   if (!inputProjectName || !taskName) { showToast('请填写项目号和任务名称', 'error'); return; }
+  if (!startDate || !plannedEndDate) { showToast('请填写开始时间和计划完成时间', 'error'); return; }
+  if (plannedEndDate < startDate) { showToast('计划完成时间不能早于开始时间', 'error'); return; }
 
   const data = loadData();
   let titleSynced = 0;
@@ -2617,7 +2739,6 @@ function saveTask(taskId, projectName) {
       task.taskName = taskName;
       task.startDate = startDate;
       task.plannedEndDate = plannedEndDate;
-      task.status = status;
       // 计划外：勾选即生成/更新对应的预期临时事项；取消勾选只摘标记、保留记录
       task.unplanned = isUnplanned;
       // 版本级计划外标识：任务级标记是当前版本的镜像，同步写回当前版本记录
@@ -2629,6 +2750,25 @@ function saveTask(taskId, projectName) {
       if (isUnplanned) ensureUnplannedExpectedItem(data, task);
       else clearUnplannedExpectedItem(data, task);
       if (status !== prevStatus) {
+        if (status === '已完成') {
+          // 统一完成口径：编辑窗体里改成「已完成」也走完成流程（询问实际完成时间、写 complete 记录），
+          // 否则汇报只认 complete 记录，这次完成会丢失在「状态变更」里。
+          // 先保存其他字段（不改状态），再打开完成弹窗。
+          recalcTaskEndDate(task);
+          saveData(data);
+          closeModal();
+          if (titleSynced > 0) showToast(`已保存，项目名称已同步到另外 ${titleSynced} 个任务`, 'success');
+          renderTasks();
+          renderTempItems();
+          setTimeout(function () { if (typeof completeTask === 'function') completeTask(taskId); }, 30);
+          return;
+        }
+        // 离开「已完成」：清除完成记录与完成时间戳，并记一条状态变更
+        if (prevStatus === '已完成') {
+          task.delayRecords = (task.delayRecords || []).filter(r => r.type !== 'complete');
+          delete task.completedAt;
+        }
+        task.status = status;
         task.delayRecords.push({
           id: genId(),
           type: 'status',
@@ -2636,19 +2776,11 @@ function saveTask(taskId, projectName) {
           fromStatus: prevStatus,
           toStatus: status,
           reason: '',
-          createdAt: new Date().toISOString()
+          createdAt: nowLocalDT()
         });
-        // 离开「已完成」→ 清完成时间戳并解冻期间记录；进入「已完成」→ 补完成时间并冻结之后记录
-        if (prevStatus === '已完成' && status !== '已完成') {
-          delete task.completedAt;
-          syncCompletionFrozenRecords(task);
-          recalcTaskEndDate(task);
-        } else if (status === '已完成' && !task.completedAt) {
-          task.completedAt = nowLocalDT();
-          syncCompletionFrozenRecords(task);
-          recalcTaskEndDate(task);
-        }
       }
+      // 编辑任务后统一重算（修改计划完成时间 / 状态后，当前完成时间与延期状态同步更新）
+      recalcTaskEndDate(task);
     }
   } else {
     const newTask = {
@@ -2659,7 +2791,7 @@ function saveTask(taskId, projectName) {
       startDate,
       plannedEndDate,
       adjustedEndDate: '',
-      status,
+      status: status === '已完成' ? '进行中' : status,
       delayRecords: [],
       pauseRecords: [],
       currentEndDate: plannedEndDate,
@@ -2668,6 +2800,13 @@ function saveTask(taskId, projectName) {
     };
     data.tasks.push(newTask);
     markSessionAdded(newTask.id); // 本次会话新增，渲染时临时置底
+    // 新建时手动选「已延期」：记一条状态记录，避免后续重算把它当作自动判定改回「未开始」
+    if (newTask.status === '已延期') {
+      newTask.delayRecords.push({
+        id: genId(), type: 'status', date: nowLocalDT(), fromStatus: '未开始', toStatus: '已延期',
+        reason: '手动标记', createdAt: nowLocalDT()
+      });
+    }
     // 新建任务时填的项目名称同样是项目级的：与该项目已有任务对齐（避免同一项目两种名称）
     if ((data.tasks || []).some(t => t.id !== newTask.id && t.projectName === inputProjectName)) {
       titleSynced = syncProjectTitleAcrossTasks(data, inputProjectName, projectTitle, newTask.id);
@@ -2680,6 +2819,15 @@ function saveTask(taskId, projectName) {
       const nowDT = nowLocalDT();
       const linked = linkHistoryTempItemsToTask(newTask, startDT, nowDT, data);
       if (linked > 0) showToast(`已继承 ${linked} 条影响所有任务的临时事项`, 'success');
+    }
+    if (status === '已完成') {
+      // 新建即完成：同样走完成流程补实际完成时间
+      saveData(data);
+      closeModal();
+      renderTasks();
+      renderTempItems();
+      setTimeout(function () { if (typeof completeTask === 'function') completeTask(newTask.id); }, 30);
+      return;
     }
   }
   saveData(data);
@@ -2694,20 +2842,32 @@ function saveTask(taskId, projectName) {
 }
 
 function deleteTask(id) {
-  if (!confirm('确定删除此任务？')) return;
+  if (!confirm('确定删除此任务？\n关联的延期记录会一并清除，由此任务顺延产生的下游自动顺延也会同步撤销。')) return;
   const data = loadData();
   data.tasks = data.tasks.filter(t => t.id !== id);
   data.tempItems.forEach(item => {
-    item.affectedTaskIds = item.affectedTaskIds.filter(tid => tid !== id);
+    item.affectedTaskIds = (item.affectedTaskIds || []).filter(tid => tid !== id);
+  });
+  // 为该任务生成的「预期临时事项」：未发生的直接删除；已转为实际事项的保留但解除来源关联
+  data.tempItems = (data.tempItems || []).filter(item => {
+    if (item.sourceTaskId !== id) return true;
+    if (item.status === 'planned') return false;
+    delete item.sourceTaskId;
+    delete item.sourceVersion;
+    return true;
   });
   data.deliveryItems.forEach(item => {
     item.affectedTaskIds = (item.affectedTaskIds || []).filter(tid => tid !== id);
     item.blockAffectedTaskIds = (item.blockAffectedTaskIds || []).filter(tid => tid !== id);
     item.processAffectedTaskIds = (item.processAffectedTaskIds || []).filter(tid => tid !== id);
   });
+  // 下游任务里由本任务串行顺延产生的自动记录一并撤销并重算
+  clearDownstreamCascade(data, [id]);
   saveData(data);
   showUndoToast("任务已删除");
   renderTasks();
+  renderTempItems();
+  renderDeliveryItems();
 }
 
 function completeTask(id) {
@@ -2718,7 +2878,7 @@ function completeTask(id) {
   const plannedItem = (data.tempItems || []).find(it => it.sourceTaskId === id && it.status === 'planned');
   const html = `
     <div class="modal-header">
-      <h3>标记完成 - ${task.taskName}</h3>
+      <h3>标记完成 - ${esc(task.taskName)}</h3>
       <button class="modal-close" onclick="closeModal()">&times;</button>
     </div>
     <div class="form-row">
@@ -2758,8 +2918,8 @@ function openUnplannedItemEditor(taskId) {
   const data = loadData();
   const item = (data.tempItems || []).find(it => it.sourceTaskId === taskId && it.status === 'planned');
   if (!item) { showToast('未找到该任务关联的预期临时事项', 'error'); return; }
-  _pendingCompleteTaskId = taskId;
   closeModal();
+  _pendingCompleteTaskId = taskId;
   showTempForm(item.id);
 }
 
@@ -2790,16 +2950,12 @@ function saveCompletion(id) {
   // 完成即冻结：晚于完成时间的记录不再计入完成时间（记录保留，撤销完成时会补回）
   recalcTaskEndDate(task);
   saveData(data);
-  if (_pendingDelayModalTaskId === id) {
-    closeModal();
-    showTaskDelays(id);
-    _pendingDelayModalTaskId = null;
-  } else {
-    closeModal();
-  }
+  const backDelayTask = _pendingDelayModalTaskId === id ? id : null;
+  closeModal(); // 会同时清理 _pendingDelayModalTaskId / _pendingCompleteTaskId
   showToast('任务已标记为完成');
   renderTasks();
   renderTempItems();
+  if (backDelayTask) setTimeout(function () { showTaskDelays(backDelayTask); }, 100);
 }
 
 // ====== 暂停 / 启动 ======// 暂停期间：不被「影响所有任务」波及、不记录延期；暂停与启动时间可编辑、可删除（防误操作）
@@ -2811,7 +2967,7 @@ function pauseTask(taskId) {
   if (task.status === '已完成') { showToast('已完成的任务不能暂停', 'error'); return; }
   openModal(`
     <div class="modal-header">
-      <h3>暂停任务 - ${task.taskName}</h3>
+      <h3>暂停任务 - ${esc(task.taskName)}</h3>
       <button class="modal-close" onclick="closeModal()">&times;</button>
     </div>
     <div class="form-row">
@@ -2852,14 +3008,11 @@ function savePauseRecord(taskId) {
   });
   task.status = '暂停';
   saveData(data);
+  var reopenPauseId = _pendingDelayModalTaskId === taskId ? taskId : null;
   closeModal();
   showToast('任务已暂停（暂停期间不计延期）');
   renderTasks();
-  if (_pendingDelayModalTaskId === taskId) {
-    var reopenPauseId = _pendingDelayModalTaskId;
-    _pendingDelayModalTaskId = null;
-    setTimeout(function() { showTaskDelays(reopenPauseId); }, 100);
-  }
+  if (reopenPauseId) setTimeout(function () { showTaskDelays(reopenPauseId); }, 100);
 }
 
 function resumeTask(taskId) {
@@ -2870,7 +3023,7 @@ function resumeTask(taskId) {
   const openRec = (task.pauseRecords || []).find(r => !r.resumedAt);
   openModal(`
     <div class="modal-header">
-      <h3>启动任务 - ${task.taskName}</h3>
+      <h3>启动任务 - ${esc(task.taskName)}</h3>
       <button class="modal-close" onclick="closeModal()">&times;</button>
     </div>
     ${openRec ? `
@@ -2913,14 +3066,11 @@ function saveResumeRecord(taskId) {
     task.status = '进行中';
   }
   saveData(data);
+  var reopenResumeId = _pendingDelayModalTaskId === taskId ? taskId : null;
   closeModal();
   showToast('任务已启动，恢复顺延');
   renderTasks();
-  if (_pendingDelayModalTaskId === taskId) {
-    var reopenResumeId = _pendingDelayModalTaskId;
-    _pendingDelayModalTaskId = null;
-    setTimeout(function() { showTaskDelays(reopenResumeId); }, 100);
-  }
+  if (reopenResumeId) setTimeout(function () { showTaskDelays(reopenResumeId); }, 100);
 }
 
 // 依据暂停记录同步任务状态：有未结束记录 → 暂停；暂停中但无未结束记录 → 恢复为最后一条已结束记录的暂停前状态
@@ -3000,10 +3150,6 @@ function getUniqueProjectsFromData(data) {
   return [...new Set(data.tasks.map(t => t.projectName))].sort();
 }
 
-function getUniqueProjects() {
-  return getUniqueProjectsFromData(loadData());
-}
-
 // ===== 项目原始计划批量编辑 =====
 // 当前正在批量编辑原始计划的项目号（同一时刻只允许一个项目处于编辑态）
 let _editingPlanProject = null;
@@ -3071,7 +3217,8 @@ function savePlanEdit(project) {
     const newEnd = endEl.value;
 
     if (!newName) { showToast('任务名称不能为空，已跳过该行', 'error'); return; }
-    if (newEnd && newStart && newEnd < newStart) {
+    if (!newStart || !newEnd) { showToast(`「${newName}」开始时间和计划完成时间不能为空，已跳过该行`, 'error'); return; }
+    if (newEnd < newStart) {
       showToast(`「${newName}」计划完成时间早于开始时间，已跳过该行`, 'error');
       return;
     }
@@ -3178,6 +3325,7 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
   const verNo = nextVersionLabel(task);
   const verDate = eventDate || nowLocalDT();
   const endBase = eventEndDate(eventDate, durationHours) || task.currentEndDate || task.plannedEndDate;
+  const prevBaseline = task.currentEndDate || task.adjustedEndDate || task.plannedEndDate || '';
   const label = reason ? ('延期触发：' + reason) : '延期触发自动开版';
   task.versions = task.versions || [];
   const cur = task.versions[task.versions.length - 1];
@@ -3225,7 +3373,7 @@ function autoNewVersionForTask(data, task, eventDate, durationHours, reason, ite
   task.status = '进行中';
   task.delayRecords.push({
     id: genId(), type: 'version', version: verNo, trigger: 'delay', date: verDate,
-    adjustToDate: endBase, reason: label, versionReason: label,
+    adjustToDate: endBase, previousEndDate: prevBaseline, reason: label, versionReason: label,
     newEndDate: '', createdAt: nowLocalDT()
   });
   syncCompletionFrozenRecords(task);
@@ -3249,7 +3397,8 @@ function showVersionForm(taskId) {
     <div class="modal-header"><h3>新增版本 - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
       <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;background:#eef2ff;padding:8px 10px;border-radius:6px;">
-        当前版本 <b>${escAttr(task.currentVersion || 'R0')}</b>。新版本会以新的计划完成时间为基线重新计算延期；此前各版的延期记录会保留并在时间线里按版本分组。
+        当前版本 <b>${escAttr(task.currentVersion || 'R0')}</b>。新版本会以新的计划完成时间为基线重新计算延期；此前各版的延期记录会保留并在时间线里按版本分组。<br>
+        若新版本的计划完成时间<b>晚于上一版</b>（完成时间被推后），任务会标记为「已延期」；提前或不变则不标记。
       </p>
       <div class="form-row">
         <div class="form-group"><label>版本号</label><input type="text" id="mVerNo" value="${nextVer}" style="width:100px;"></div>
@@ -3289,6 +3438,7 @@ function saveTaskVersion(taskId) {
   if (!verNo) { showToast('请填写版本号', 'error'); return; }
   if ((task.versions || []).some(v => v.version.toLowerCase() === verNo.toLowerCase())) { showToast('该版本号已存在', 'error'); return; }
   if (!newEnd) { showToast('请填写该版计划完成时间', 'error'); return; }
+  const prevBaseline = task.currentEndDate || task.adjustedEndDate || task.plannedEndDate || '';
 
   task.versions = task.versions || [];
   // 封存当前版本
@@ -3316,6 +3466,7 @@ function saveTaskVersion(taskId) {
     trigger,
     date: verDate,
     adjustToDate: newEnd,
+    previousEndDate: prevBaseline,
     reason: note || ('新版本 ' + verNo),
     versionReason: note || trigger,
     newEndDate: '',
@@ -3354,9 +3505,9 @@ function editTaskVersion(taskId, version) {
       </div>
     </div>
     <div class="modal-footer">
-      ${version !== 'R0' ? `<button class="btn btn-danger" onclick="deleteTaskVersion('${taskId}','${version}')" style="margin-right:auto;">删除此版本</button>` : ''}
+      ${version !== 'R0' ? `<button class="btn btn-danger" onclick="deleteTaskVersion('${taskId}',${jsArg(version)})" style="margin-right:auto;">删除此版本</button>` : ''}
       <button class="btn btn-outline" onclick="closeModal()">取消</button>
-      <button class="btn btn-primary" data-enter-submit onclick="saveTaskVersionEdit('${taskId}','${version}')">保存</button>
+      <button class="btn btn-primary" data-enter-submit onclick="saveTaskVersionEdit('${taskId}',${jsArg(version)})">保存</button>
     </div>
   `);
 }
@@ -3428,9 +3579,9 @@ function showTaskVersions(taskId) {
   const vers = task.versions || [];
   const rows = vers.map((v, i) => `
     <div class="version-node">
-      <div class="version-node-title">${escAttr(v.version)} ${v.version === task.currentVersion ? '（当前）' : ''} · ${escAttr(v.reason || v.trigger || '')}${v.unplanned ? `<span class="unplanned-tag clickable" title="点击打开该版本的预期临时事项" onclick="openUnplannedItemFromTask('${taskId}','${escAttr(v.version)}')">计划外</span>` : (v.unplannedAdjusted ? '<span class="unplanned-tag adjusted">计划已调整</span>' : '')}</div>
+      <div class="version-node-title">${escAttr(v.version)} ${v.version === task.currentVersion ? '（当前）' : ''} · ${escAttr(v.reason || v.trigger || '')}${v.unplanned ? `<span class="unplanned-tag clickable" title="点击打开该版本的预期临时事项" onclick="openUnplannedItemFromTask('${taskId}',${jsArg(v.version)})">计划外</span>` : (v.unplannedAdjusted ? '<span class="unplanned-tag adjusted">计划已调整</span>' : '')}</div>
       <div class="version-node-meta">版本日期 ${formatDate(v.date)} · 计划完成 ${formatDate(v.plannedEndDate)}${v.closedAt ? ' · 封存 ' + formatDate(v.closedAt) : ''}</div>
-      <div style="margin-top:6px;"><button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}','${escAttr(v.version)}')">编辑</button></div>
+      <div style="margin-top:6px;"><button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}',${jsArg(v.version)})">编辑</button></div>
     </div>`).join('');
   openModal(`
     <div class="modal-header"><h3>版本历史 - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
@@ -3512,7 +3663,10 @@ function renderTasks() {
   const hideCompletedProjects = document.getElementById('hideCompletedProjects').checked;
 
   if (tasks.length === 0 || (hideCompletedProjects && Object.values(groups).every(g => g.every(t => t.status === '已完成')))) {
-    document.getElementById('taskList').innerHTML = '<div class="empty-state"><p>暂无待办任务</p></div>';
+    const hasAny = data.tasks.length > 0;
+    document.getElementById('taskList').innerHTML = hasAny
+      ? '<div class="empty-state"><p>当前筛选条件下没有待办任务</p><p style="font-size:12px;color:var(--text-muted);margin-top:6px;">可尝试清空搜索词或调整筛选条件；若所有任务都已完成，取消勾选「隐藏已完成项目」即可查看</p></div>'
+      : '<div class="empty-state"><p>还没有任务</p><p style="font-size:12px;color:var(--text-muted);margin-top:6px;">点击右上角「＋ 新建任务」创建第一条任务；已有 Excel/CSV 数据可到「数据管理 → 数据导入」批量导入</p></div>';
     _visibleProjects = [];
     renderProjNav();
     return;
@@ -3544,9 +3698,9 @@ function renderTasks() {
     const projTitle = projTasks[0].projectTitle || '';
     const isEditing = _editingPlanProject === proj;
     const planBtn = isEditing
-      ? `<button class="btn-plan-save" title="保存原始计划并重算延期" onclick="savePlanEdit('${escAttr(proj)}')">✓</button><button class="btn-plan-cancel" title="取消编辑" onclick="cancelPlanEdit()">✕</button>`
-      : `<button class="btn-edit-plan" title="编辑原始计划：批量修改该项目所有任务的名称、开始时间、计划完成时间（保存后重算延期）" onclick="togglePlanEdit('${escAttr(proj)}')">✐</button>`;
-    html += `<div class="project-group${isEditing ? ' plan-editing' : ''}" data-project="${escAttr(proj)}"><div class="project-group-title">${proj}${projTitle ? ' — ' + projTitle : ''}<span style="margin-left:10px;">${projectAttrSelectHtml(proj, data.projectAttrs)}</span>${planBtn}<button class="btn-add-task" title="为该项目新建任务" onclick="addTaskToProject('${escAttr(proj)}')">＋</button></div><table>
+      ? `<button class="btn-plan-save" title="保存原始计划并重算延期" aria-label="保存原始计划" onclick="savePlanEdit(${jsArg(proj)})">✓</button><button class="btn-plan-cancel" title="取消编辑" aria-label="取消编辑原始计划" onclick="cancelPlanEdit()">✕</button>`
+      : `<button class="btn-edit-plan" title="编辑原始计划：批量修改该项目所有任务的名称、开始时间、计划完成时间（保存后重算延期）" aria-label="编辑原始计划" onclick="togglePlanEdit(${jsArg(proj)})">✐</button>`;
+    html += `<div class="project-group${isEditing ? ' plan-editing' : ''}" data-project="${esc(proj)}"><div class="project-group-title">${esc(proj)}${projTitle ? ' — ' + esc(projTitle) : ''}<span style="margin-left:10px;">${projectAttrSelectHtml(proj, data.projectAttrs)}</span>${planBtn}<button class="btn-add-task" title="为该项目新建任务" aria-label="为该项目新建任务" onclick="addTaskToProject(${jsArg(proj)})">＋</button></div><table>
       <thead><tr><th>项目号</th><th>项目名称</th><th>任务名称</th><th>开始时间</th><th>计划完成时间</th><th>计划调整</th><th>当前完成时间</th><th>状态</th><th>延期</th><th>操作</th></tr></thead><tbody>`;
     projTasks.forEach(t => {
       const activeRecs = activeDelayRecords(t);
@@ -3566,9 +3720,9 @@ function renderTasks() {
       const endCell = isEditing
         ? `<td class="date-cell"><input type="date" class="plan-inline-input" id="planEnd_${t.id}" value="${dOnly(t.plannedEndDate)}"></td>`
         : `<td class="date-cell" title="${dOnly(t.plannedEndDate)}">${dOnly(t.plannedEndDate) || '-'}</td>`;
-      html += `<tr data-task-id="${t.id}">
-        <td>${t.projectName}</td>
-        <td class="project-name-cell" title="${t.projectTitle || ''}">${t.projectTitle || '-'}</td>
+      html += `<tr data-task-id="${esc(t.id)}">
+        <td>${esc(t.projectName)}</td>
+        <td class="project-name-cell" title="${esc(t.projectTitle || '')}">${esc(t.projectTitle || '-')}</td>
         ${nameCell}
         ${startCell}
         ${endCell}
@@ -3596,9 +3750,7 @@ function renderTasks() {
 }
 
 // 属性列下拉的 HTML（项目级：同项目号共享一个属性）
-function escAttr(s) {
-  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
+// escAttr 已在上方统一定义为 esc 的别名（含单引号转义）
 
 // 任务复选列表通用组件：[项目号] 项目名称 任务名 + 搜索框 + 项目筛选。
 // 三个弹窗（临时事项 / 交付件阻塞 / 交付件占用）共用，避免各自重复实现。
@@ -3706,7 +3858,7 @@ function showTaskDelays(taskId) {
     const da = delayRecordStatDate(a) || '';
     const db = delayRecordStatDate(b) || '';
     if (da !== db) return da.localeCompare(db);
-    return (a.createdAt || '').localeCompare(b.createdAt || '');
+    return recTimeMs(a) - recTimeMs(b);
   });
 
   // 暂停/启动事件展开为时间线节点（与延期记录按日期合并渲染，不影响累计工时）
@@ -3727,7 +3879,7 @@ function showTaskDelays(taskId) {
     const da = delayRecordStatDate(a) || '';
     const db = delayRecordStatDate(b) || '';
     if (da !== db) return da.localeCompare(db);
-    return (a.createdAt || '').localeCompare(b.createdAt || '');
+    return recTimeMs(a) - recTimeMs(b);
   });
 
   let timelineHtml = '<div class="timeline">';
@@ -3792,13 +3944,13 @@ function showTaskDelays(taskId) {
       const deliveryItem = record.causedByDeliveryItemId ? data.deliveryItems.find(di => di.id === record.causedByDeliveryItemId) : null;
       if (deliveryItem) {
         extra = `<div class="timeline-desc" style="margin-top:4px; display:flex; align-items:center; gap:8px;">
-          <span class="delay-link" onclick="showDeliveryItemDetail('${deliveryItem.id}')">查看关联交付件更新：${deliveryItem.description}</span>
+          <span class="delay-link" onclick="showDeliveryItemDetail('${deliveryItem.id}')">查看关联交付件更新：${esc(deliveryItem.description)}</span>
           <button class="btn btn-outline btn-sm" onclick="editDeliveryItemFromDelay('${deliveryItem.id}', '${taskId}')">编辑此更新</button>
         </div>`;
       }
     } else if (record.type === 'status') {
       tag = '<span style="background:#ede9fe;color:#5b21b6;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">状态变更</span>';
-      desc = `${formatDate(record.date)} · ${record.fromStatus || '未知'} → ${record.toStatus}`;
+      desc = `${formatDate(record.date)} · ${esc(record.fromStatus || '未知')} → ${esc(record.toStatus)}`;
     } else if (record.type === 'complete') {
       tag = '<span style="background:#dcfce7;color:#166534;padding:2px 6px;border-radius:4px;font-size:11px;margin-right:6px;">任务完成</span>';
       desc = `${formatDate(record.date)} · 任务完成`;
@@ -3821,7 +3973,7 @@ function showTaskDelays(taskId) {
       const tempItem = record.causedByTempItemId ? data.tempItems.find(ti => ti.id === record.causedByTempItemId) : null;
       if (tempItem) {
         extra = `<div class="timeline-desc" style="margin-top:4px; display:flex; align-items:center; gap:8px;">
-          <span class="delay-link" onclick="showTempItemDetail('${tempItem.id}')">查看关联临时事项：${tempItem.description}</span>
+          <span class="delay-link" onclick="showTempItemDetail('${tempItem.id}')">查看关联临时事项：${esc(tempItem.description)}</span>
           <button class="btn btn-outline btn-sm" onclick="editTempItemFromDelay('${tempItem.id}', '${taskId}')">编辑此事项</button>
         </div>`;
       }
@@ -3837,7 +3989,7 @@ function showTaskDelays(taskId) {
       dateLine = `<div class="timeline-desc">完成时间变更为：${formatDate(record.newEndDate)}</div>`;
     }
     const versionBtn = record.type === 'version' && record.version ? `<span style="margin-left:8px;">
-        <button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}','${escAttr(record.version)}')">编辑版本</button>
+        <button class="btn btn-outline btn-sm" onclick="editTaskVersion('${taskId}',${jsArg(record.version)})">编辑版本</button>
       </span>` : '';
     const adjustBtn = record.type === 'adjust' ? `<span style="margin-left:8px;">
         <button class="btn btn-outline btn-sm" onclick="editAdjustRecord('${taskId}','${record.id}')">编辑</button>
@@ -3847,7 +3999,7 @@ function showTaskDelays(taskId) {
     timelineHtml += `<div class="timeline-item">
       <div class="timeline-date">${tag}${desc}${versionBtn}${adjustBtn}${statusBtn}${completeBtn}</div>
       ${dateLine}
-      ${record.reason ? `<div class="timeline-desc" style="color:#666;">原因：${record.reason}</div>` : ''}
+      ${record.reason ? `<div class="timeline-desc" style="color:#666;">原因：${esc(record.reason)}</div>` : ''}
       ${extra}
     </div>`;
   });
@@ -3863,16 +4015,16 @@ function showTaskDelays(taskId) {
   const frozenCount = (task.delayRecords || []).filter(r => r._frozen).length;
   openModal(`
     <div class="modal-header">
-      <h3>延期记录 - ${task.taskName}</h3>
+      <h3>延期记录 - ${esc(task.taskName)}</h3>
       <div style="display:flex; gap:8px; align-items:center;">
-        <button class="btn btn-outline btn-sm" onclick="showTaskVersions('${taskId}')" title="查看版本历史">◈ 版本 ${escAttr(task.currentVersion || 'R0')}</button>
+        <button class="btn btn-outline btn-sm" onclick="showTaskVersions('${taskId}')" title="查看版本历史">◈ 版本 ${esc(task.currentVersion || 'R0')}</button>
         ${task.status === '暂停'
           ? `<button class="btn btn-outline btn-sm" onclick="_pendingDelayModalTaskId='${taskId}'; resumeTask('${taskId}')" style="color:#856404;">▶ 启动任务</button>`
           : `<button class="btn btn-outline btn-sm" onclick="_pendingDelayModalTaskId='${taskId}'; pauseTask('${taskId}')" title="${task.status === '已完成' ? '任务已完成，无需暂停' : '暂停任务：期间不计延期'}" ${task.status === '已完成' ? 'disabled style="opacity:.45;cursor:not-allowed;"' : ''}>⏸ 暂停任务</button>`}
         <button class="modal-close" onclick="closeModal()">&times;</button>
       </div>
     </div>
-    ${(task.versions || []).length > 0 ? `<p style="font-size:12px; color:#3730a3; background:#eef2ff; border-radius:6px; padding:6px 10px; margin-bottom:12px;">版本：${(task.versions || []).map(v => `<span class="version-tag" onclick="editTaskVersion('${taskId}','${escAttr(v.version)}')">${escAttr(v.version)}</span>`).join('')}　<button class="btn btn-outline btn-sm" onclick="showVersionForm('${taskId}')">＋新版本</button></p>` : ''}
+    ${(task.versions || []).length > 0 ? `<p style="font-size:12px; color:#3730a3; background:#eef2ff; border-radius:6px; padding:6px 10px; margin-bottom:12px;">版本：${(task.versions || []).map(v => `<span class="version-tag" onclick="editTaskVersion('${taskId}',${jsArg(v.version)})">${esc(v.version)}</span>`).join('')}　<button class="btn btn-outline btn-sm" onclick="showVersionForm('${taskId}')">＋新版本</button></p>` : ''}
     ${blockedNoticeHtml(task)}
     ${task.status === '暂停' ? '<p style="font-size:12px; color:#856404; background:var(--warning-bg); border-radius:6px; padding:8px 10px; margin-bottom:12px;">任务暂停中：不受「影响所有任务」的临时事项 / 交付件更新影响，不记录延期。</p>' : ''}
     ${frozenCount > 0 ? `<p style="font-size:12px; color:#1d4ed8; background:#dbeafe; border-radius:6px; padding:8px 10px; margin-bottom:12px;">任务已完成：<b>${frozenCount}</b> 条晚于完成时间的记录已隐藏（记录仍保留；若完成时间记错，可编辑或删除完成记录自动补回）。</p>` : ''}
@@ -3885,8 +4037,8 @@ function showTaskDelays(taskId) {
 var _pendingDelayModalTaskId = null;
 
 function editTempItemFromDelay(tempItemId, taskId) {
-  _pendingDelayModalTaskId = taskId;
   closeModal();
+  _pendingDelayModalTaskId = taskId;
   showTempForm(tempItemId);
 }
 
@@ -3904,6 +4056,8 @@ function toggleTempExpectedState() {
   var isExp = !!(cb && cb.checked);
   if (st) st.value = isExp ? 'planned' : 'done';
   if (titleEl) titleEl.textContent = (_tempFormIsEdit ? '编辑' : '新建') + (isExp ? '预期事件' : '临时事项');
+  var saveBtn = document.getElementById('btnSaveTemp');
+  if (saveBtn) saveBtn.textContent = isExp ? '保存' : '保存并应用延期';
 }
 
 // ====== Temp Item Management ======
@@ -3939,10 +4093,10 @@ function showTempForm(tempId, forcePlanned) {
   if (item && item.attachments && item.attachments.length > 0) {
     existingAttachmentsHtml = item.attachments.map(function(a, idx) {
       return `<div class="file-chip">
-        <span class="file-chip-name" title="${a.name}">📎 ${a.name}</span>
+        <span class="file-chip-name" title="${esc(a.name)}">📎 ${esc(a.name)}</span>
         <span class="file-chip-size">${formatFileSize(a.size)}</span>
-        <button class="file-chip-ocr" onclick="ocrExistingAttachment('${tempId}','${a.name.replace(/'/g, "\\'")}')" title="智能识别会议主题 / 日期 / 时长">🤖</button>
-        <button class="file-chip-remove" onclick="removeExistingAttachment('${tempId}','${a.name.replace(/'/g, "\\'")}')" title="删除附件">×</button>
+        <button class="file-chip-ocr" onclick="ocrExistingAttachment('${tempId}',${jsArg(a.name)})" title="智能识别会议主题 / 日期 / 时长" aria-label="智能识别附件">🤖</button>
+        <button class="file-chip-remove" onclick="removeExistingAttachment('${tempId}',${jsArg(a.name)})" title="删除附件" aria-label="删除附件">×</button>
       </div>`;
     }).join('');
   }
@@ -3962,6 +4116,8 @@ function showTempForm(tempId, forcePlanned) {
         ${existingAttachmentsHtml ? '<div style="margin-top:8px; font-size:12px; color:var(--text-secondary);">已有附件：</div>' + '<div class="file-list">' + existingAttachmentsHtml + '</div>' : ''}
       </div>
     </div>`;
+  } else {
+    uploadSection = '<p style="font-size:12px; color:var(--text-muted); margin:4px 0 0;">📎 附件功能未启用：请先到「数据管理 → 文档附件存档」设置本地存档路径，之后即可在这里添加附件。</p>';
   }
 
   const html = `
@@ -3996,8 +4152,8 @@ function showTempForm(tempId, forcePlanned) {
     </div>
     <div class="form-row">
       <div class="form-group">
-        <label>事项描述</label>
-        <textarea id="mTempDesc" rows="2" placeholder="临时事项内容">${item ? item.description : ''}</textarea>
+        <label>事项描述 *</label>
+        <textarea id="mTempDesc" rows="2" placeholder="临时事项内容">${esc(item ? item.description : '')}</textarea>
       </div>
     </div>
     <div class="form-row">
@@ -4024,7 +4180,7 @@ function showTempForm(tempId, forcePlanned) {
     ${uploadSection}
     <div style="text-align:right; margin-top:16px;">
       <button class="btn btn-outline" onclick="closeTempForm()" style="margin-right:8px;">取消</button>
-      <button class="btn btn-primary" data-enter-submit onclick="saveTempItem('${tempId || ''}')">保存并应用延期</button>
+      <button class="btn btn-primary" id="btnSaveTemp" data-enter-submit onclick="saveTempItem('${tempId || ''}')">${isExpected ? '保存' : '保存并应用延期'}</button>
     </div>
   `;
   openModal(html);
@@ -4125,10 +4281,6 @@ function renderPendingFiles() {
 
 var _tesseractPromise = null;
 var _ocrRunning = false;
-
-function _ocrBlobUrlFromEl(el, type) {
-  return URL.createObjectURL(new Blob([el.textContent], { type: type || 'application/javascript' }));
-}
 
 function _ocrBase64ToBytes(b64) {
   var bin = atob(String(b64 || '').replace(/\s+/g, ''));
@@ -4559,108 +4711,13 @@ function initDateTimeSegments() {
   compose();
 }
 
-// ===== 日历弹层：为分段日期输入提供可视化选日期（周一起始） =====
-let _dpYear, _dpMonth;
-function toggleDatePicker(e) {
-  if (e) e.stopPropagation();
-  const old = document.getElementById('datePickerPanel');
-  if (old) { old.remove(); return; }
-  const wrap = document.getElementById('dtSegWrap');
-  if (!wrap) return;
-  const getSeg = function(k) { const s = wrap.querySelector('.dt-seg[data-seg="' + k + '"]'); return s ? s.value : ''; };
-  const now = new Date();
-  _dpYear = parseInt(getSeg('year'), 10) || now.getFullYear();
-  _dpMonth = parseInt(getSeg('month'), 10) || (now.getMonth() + 1);
-  renderDatePickerPanel(wrap);
-}
-function renderDatePickerPanel(wrap) {
-  closeDatePicker();
-  const panel = document.createElement('div');
-  panel.id = 'datePickerPanel';
-  panel.className = 'dt-picker-panel';
-  panel.innerHTML = '<div class="dp-head">' +
-    '<button type="button" class="dp-nav" onclick="dpNavMonth(-1)">‹</button>' +
-    '<span class="dp-title">' + _dpYear + '年' + _dpMonth + '月</span>' +
-    '<button type="button" class="dp-nav" onclick="dpNavMonth(1)">›</button>' +
-    '</div>' +
-    '<div class="dp-grid">' +
-    ['一', '二', '三', '四', '五', '六', '日'].map(function(w) { return '<span class="dp-wd">' + w + '</span>'; }).join('') +
-    dpGridHtml() +
-    '</div>' +
-    '<div class="dp-foot"><button type="button" class="dp-clear" onclick="dpClearDate()">清除</button><button type="button" class="dp-today" onclick="dpPickToday()">今天</button></div>';
-  panel.addEventListener('click', function(e) { e.stopPropagation(); });
-  wrap.parentNode.appendChild(panel);
-}
-function dpGridHtml() {
-  const offset = (new Date(_dpYear, _dpMonth - 1, 1).getDay() + 6) % 7;
-  const prevDays = new Date(_dpYear, _dpMonth - 1, 0).getDate();
-  const curDays = new Date(_dpYear, _dpMonth, 0).getDate();
-  const today = new Date();
-  const sel = getSelectedDateStr();
-  let cells = '';
-  for (let i = offset - 1; i >= 0; i--) cells += '<span class="dp-cell dp-muted">' + (prevDays - i) + '</span>';
-  for (let d = 1; d <= curDays; d++) {
-    const ds = _dpYear + '-' + _dtPad(String(_dpMonth), 2) + '-' + _dtPad(String(d), 2);
-    let cls = 'dp-cell';
-    if (_dpYear === today.getFullYear() && _dpMonth === today.getMonth() + 1 && d === today.getDate()) cls += ' dp-today-mark';
-    if (ds === sel) cls += ' dp-selected';
-    cells += '<span class="' + cls + '" onclick="dpPick(' + _dpYear + ',' + _dpMonth + ',' + d + ')">' + d + '</span>';
-  }
-  const rest = (7 - (offset + curDays) % 7) % 7;
-  for (let i = 1; i <= rest; i++) cells += '<span class="dp-cell dp-muted">' + i + '</span>';
-  return cells;
-}
-function getSelectedDateStr() {
-  const wrap = document.getElementById('dtSegWrap');
-  if (!wrap) return '';
-  const getSeg = function(k) { const s = wrap.querySelector('.dt-seg[data-seg="' + k + '"]'); return s ? s.value : ''; };
-  const y = getSeg('year'), mo = getSeg('month'), d = getSeg('day');
-  if (!y || !mo || !d) return '';
-  return _dtPad(y, 4) + '-' + _dtPad(mo, 2) + '-' + _dtPad(d, 2);
-}
-function dpNavMonth(delta) {
-  _dpMonth += delta;
-  if (_dpMonth > 12) { _dpMonth = 1; _dpYear++; }
-  if (_dpMonth < 1) { _dpMonth = 12; _dpYear--; }
-  const wrap = document.getElementById('dtSegWrap');
-  if (wrap) renderDatePickerPanel(wrap);
-}
-function dpPick(y, m, d) {
-  const wrap = document.getElementById('dtSegWrap');
-  if (!wrap) return;
-  const setSeg = function(k, v) { const s = wrap.querySelector('.dt-seg[data-seg="' + k + '"]'); if (s) s.value = v; };
-  setSeg('year', String(y));
-  setSeg('month', _dtPad(String(m), 2));
-  setSeg('day', _dtPad(String(d), 2));
-  const first = wrap.querySelector('.dt-seg');
-  if (first) first.dispatchEvent(new Event('input'));
-  closeDatePicker();
-}
-function dpPickToday() {
-  const now = new Date();
-  dpPick(now.getFullYear(), now.getMonth() + 1, now.getDate());
-}
-function dpClearDate() {
-  const wrap = document.getElementById('dtSegWrap');
-  if (!wrap) return;
-  ['year', 'month', 'day', 'hour', 'minute'].forEach(function(k) {
-    const s = wrap.querySelector('.dt-seg[data-seg="' + k + '"]');
-    if (s) s.value = '';
-  });
-  const first = wrap.querySelector('.dt-seg');
-  if (first) first.dispatchEvent(new Event('input'));
-  closeDatePicker();
-}
-function closeDatePicker() { const p = document.getElementById('datePickerPanel'); if (p) p.remove(); }
-document.addEventListener('click', function(e) {
-  const panel = document.getElementById('datePickerPanel');
-  if (!panel) return;
-  if (panel.contains(e.target)) return;
-  if (e.target.closest && e.target.closest('.dt-cal-btn')) return;
-  panel.remove();
-});
-
+var _tempSaving = false;
 async function saveTempItem(tempId) {
+// 防重复提交：附件写盘是异步的，保存期间按钮禁用并忽略再次点击
+if (_tempSaving) return;
+_tempSaving = true;
+const _tempSaveBtn = document.getElementById('btnSaveTemp');
+if (_tempSaveBtn) { _tempSaveBtn.disabled = true; _tempSaveBtn.textContent = '保存中…'; }
 try {
   const statusSel = document.getElementById('mTempStatus');
   let status = statusSel ? statusSel.value : 'done';
@@ -4742,7 +4799,10 @@ try {
           // 延期记录挂在触发事件本身（原因 = 这条事件），清单里每个任务那条「预期事项」只记返工。
           // 兼容上一版数据：记录可能挂在事件生成出来的计划外事项上
           let existingRecord = task.delayRecords.find(r => recordCausedByTempEvent(data, r, tempId));
-          if (existingRecord) {
+          if (delayHours <= 0) {
+            // 时长为 0：不产生延期，也不保留 0 小时的空记录（避免把任务误标已延期）
+            if (existingRecord) task.delayRecords = task.delayRecords.filter(r => !recordCausedByTempEvent(data, r, tempId));
+          } else if (existingRecord) {
             existingRecord.causedByTempItemId = tempId;
             existingRecord.delayHours = delayHours;
             existingRecord.date = date;
@@ -4757,7 +4817,7 @@ try {
               causedByTempItemId: tempId,
               reason: description,
               version: task.currentVersion,
-              createdAt: oldItem.createdAt || new Date().toISOString()
+              createdAt: oldItem.createdAt || nowLocalDT()
             });
           }
           recalcTaskEndDate(task);
@@ -4814,7 +4874,7 @@ try {
         if (!task) return;
         // 已完成任务被指定 → 自动开新版本承接本次延期；每个任务各生成一条「预计」计划外事项
         if (task.status === '已完成') autoNewVersionForTask(data, task, date, delayHours, description, newItem, status);
-        if (isDelayAffectable(task)) {
+        if (isDelayAffectable(task) && delayHours > 0) {
           task.delayRecords.push({
             id: genId(),
             date,
@@ -4831,6 +4891,9 @@ try {
     }
   }
 
+  // 先取出跨弹窗标记（closeModal 会清空它们），保存后再回到来源弹窗
+  const reopenTaskId = _pendingDelayModalTaskId;
+  const backTaskId = _pendingCompleteTaskId;
   saveData(data);
   _pendingFiles = [];
   closeModal();
@@ -4839,18 +4902,34 @@ try {
   renderTasks();
 
   // 如果是从延期记录弹窗进入编辑的，编辑完成后重新打开延期记录弹窗
-  if (_pendingDelayModalTaskId) {
-    var reopenTaskId = _pendingDelayModalTaskId;
-    _pendingDelayModalTaskId = null;
-    setTimeout(function() { showTaskDelays(reopenTaskId); }, 100);
-  }
+  if (reopenTaskId) setTimeout(function() { showTaskDelays(reopenTaskId); }, 100);
   // 从「标记完成」跳去补填计划外临时事项的：保存后回到完成弹窗
-  if (_pendingCompleteTaskId) {
-    var backTaskId = _pendingCompleteTaskId;
-    _pendingCompleteTaskId = null;
-    setTimeout(function() { completeTask(backTaskId); }, 100);
+  if (backTaskId) setTimeout(function() { completeTask(backTaskId); }, 100);
+} catch(e) {
+  console.error('saveTempItem error:', e);
+  showToast('保存临时事项失败：' + ((e && e.message) || '未知错误'), 'error');
+} finally {
+  _tempSaving = false;
+  if (_tempSaveBtn) { _tempSaveBtn.disabled = false; _tempSaveBtn.textContent = '保存并应用延期'; }
+}
+}
+
+// 记录输入时间统一转时间戳：兼容本地时间串与 UTC ISO 两种历史格式
+function recTimeMs(rec) {
+  const t = Date.parse((rec && rec.createdAt) || '');
+  return isNaN(t) ? 0 : t;
+}
+
+// 旧版本记录没有 previousEndDate 时，从 versions 列表找上一版的计划完成时间作为对照基线
+function versionPrevEndFromHistory(task, r) {
+  const vers = task.versions || [];
+  const idx = vers.findIndex(v => v.version === (r && r.version));
+  if (idx > 0) {
+    for (let k = idx - 1; k >= 0; k--) {
+      if (vers[k].plannedEndDate) return vers[k].plannedEndDate;
+    }
   }
-} catch(e) { console.error('saveTempItem error:', e); }
+  return '';
 }
 
 function recalcTaskEndDate(task) {
@@ -4863,14 +4942,17 @@ function recalcTaskEndDate(task) {
     return;
   }
 
-  // Sort records by date, then by input time (createdAt) for same-day ordering
+  // Sort records by date, then by input time for same-day ordering.
+  // createdAt 历史上有本地时间（YYYY-MM-DDTHH:mm）与 UTC ISO（...Z）两种格式，
+  // 不能直接按字符串比较（东八区下本地串字典序大于 UTC 串，负偏移时区则相反）；
+  // 统一解析为时间戳再比较，保证任意时区结果一致。
   const sorted = [...activeRecs].sort((a, b) => {
     const dCmp = dOnly(a.date).localeCompare(dOnly(b.date));
     if (dCmp !== 0) return dCmp;
     const da = a.date || '';
     const db = b.date || '';
     if (da !== db) return da.localeCompare(db);
-    return (a.createdAt || '').localeCompare(b.createdAt || '');
+    return recTimeMs(a) - recTimeMs(b);
   });
 
   // Split calculation by plan adjustments and delivery updates:
@@ -4878,6 +4960,7 @@ function recalcTaskEndDate(task) {
   let segmentBaseline = task.plannedEndDate;
   let accumulatedHours = 0;
   let currentEnd = segmentBaseline;
+  let versionPushedEnd = false; // 最近一次新建版本是否把完成时间往后推了（推后即算延期）
   const blockingWins = getBlockingWindows(task);
 
   sorted.forEach(r => {
@@ -4888,6 +4971,13 @@ function recalcTaskEndDate(task) {
       segmentBaseline = r.adjustToDate || task.adjustedEndDate || task.plannedEndDate;
       r.newEndDate = segmentBaseline;
       currentEnd = segmentBaseline;
+      if (r.type === 'version') {
+        // 新建版本把完成时间往后推 → 视为延期；提前或不变则不判延期
+        const prevEnd = r.previousEndDate || versionPrevEndFromHistory(task, r);
+        versionPushedEnd = !!(prevEnd && segmentBaseline && segmentBaseline > prevEnd);
+      } else {
+        versionPushedEnd = false; // 主动计划调整不算延期
+      }
       return;
     }
     if (r.type === 'delivery') {
@@ -4934,8 +5024,11 @@ function recalcTaskEndDate(task) {
     const last = statusRecords[statusRecords.length - 1];
     task.status = last.type === 'complete' ? '已完成' : last.toStatus;
   } else if (task.status !== '已完成') {
-    const lastRecord = sorted[sorted.length - 1];
-    if (lastRecord.type !== 'adjust') {
+    // 只有「实际顺延」（当前完成时间晚于最近基准日期）或「新版本推后完成时间」才判为已延期；
+    // 计划调整 / 0 小时记录 / 阻塞期内不计的延期都不算。
+    const baselineEnd = task.adjustedEndDate || task.plannedEndDate || '';
+    const hasRealDelay = versionPushedEnd || !!(currentEnd && baselineEnd && currentEnd > baselineEnd);
+    if (hasRealDelay) {
       task.status = '已延期';
     } else if (task.status === '已延期') {
       task.status = '进行中';
@@ -5162,7 +5255,7 @@ function deleteAdjustRecord(taskId, recordId) {
   const task = data.tasks.find(t => t.id === taskId);
   if (!task) return;
   task.delayRecords = task.delayRecords.filter(r => r.id !== recordId);
-  const lastAdjust = [...task.delayRecords].reverse().find(r => r.type === 'adjust');
+  const lastAdjust = [...task.delayRecords].reverse().find(r => r.type === 'adjust' || r.type === 'version');
   task.adjustedEndDate = lastAdjust ? (lastAdjust.adjustToDate || lastAdjust.newEndDate) : '';
   if (!lastAdjust) task.adjustedEndDate = '';
   recalcTaskEndDate(task);
@@ -5198,35 +5291,6 @@ function deleteTempItem(id) {
 }
 
 // ====== Delivery Update Management ======
-const DELIVERY_PAGE_SIZE_KEY = 'tm-delivery-page-size';
-const DELIVERY_PAGE_KEY = 'tm-delivery-page';
-let _deliveryCurrentPage = 1;
-
-function getDeliveryPageSize() {
-  const v = localStorage.getItem(DELIVERY_PAGE_SIZE_KEY);
-  if (v === '10' || v === '20') return parseInt(v, 10);
-  return 20;
-}
-
-function setDeliveryPageSize(size) {
-  localStorage.setItem(DELIVERY_PAGE_SIZE_KEY, String(size));
-}
-
-function getDeliveryCurrentPage() {
-  return _deliveryCurrentPage || 1;
-}
-
-function setDeliveryCurrentPage(page) {
-  _deliveryCurrentPage = page;
-}
-
-function onDeliveryPageSizeChange() {
-  const size = parseInt(document.getElementById('deliveryPageSize').value, 10);
-  setDeliveryPageSize(size);
-  setDeliveryCurrentPage(1);
-  renderDeliveryItems();
-}
-
 // ====== 分页组件（统一增强版：首页 / 上一页 / 页码信息 / 下一页 / 末页 / 跳转指定页） ======
 // onPageChange 传函数名字符串（如 'changeDelayPage'），跳转时按名调用
 function buildPaginationHtml(total, pageSize, currentPage, onPageChange, inputId) {
@@ -5271,16 +5335,6 @@ function renderDeliveryPagination(total, pageSize, currentPage, onPageChange) {
   return buildPaginationHtml(total, pageSize, currentPage, onPageChange, 'pgJumpDelivery');
 }
 
-function changeDeliveryPage(page) {
-  const data = loadData();
-  const pageSize = getDeliveryPageSize();
-  const totalPages = Math.max(1, Math.ceil(data.deliveryItems.length / pageSize));
-  if (page < 1) page = 1;
-  if (page > totalPages) page = totalPages;
-  setDeliveryCurrentPage(page);
-  renderDeliveryItems();
-}
-
 function copyDeliveryItemId(id) {
   navigator.clipboard.writeText(id).then(function() {
     showToast('已复制 ID: ' + id);
@@ -5306,6 +5360,8 @@ function toggleDeliveryExpectedState() {
   var isExp = !!(cb && cb.checked);
   if (st) st.value = isExp ? 'planned' : 'done';
   if (titleEl) titleEl.textContent = (_deliveryFormIsEdit ? '编辑' : '新建') + (isExp ? '预期交付件' : '交付件更新');
+  const saveBtn = document.getElementById('btnSaveDelivery');
+  if (saveBtn) saveBtn.textContent = isExp ? '保存' : '保存并应用延期';
 }
 
 function showDeliveryForm(deliveryId, forcePlanned) {
@@ -5342,9 +5398,9 @@ function showDeliveryForm(deliveryId, forcePlanned) {
   if (item && item.attachments && item.attachments.length > 0) {
     existingAttachmentsHtml = item.attachments.map(function(a, idx) {
       return `<div class="file-chip">
-        <span class="file-chip-name" title="${a.name}">📎 ${a.name}</span>
+        <span class="file-chip-name" title="${esc(a.name)}">📎 ${esc(a.name)}</span>
         <span class="file-chip-size">${formatFileSize(a.size)}</span>
-        <button class="file-chip-remove" onclick="removeExistingDeliveryAttachment('${deliveryId}','${a.name.replace(/'/g, "\\'")}')" title="删除附件">×</button>
+        <button class="file-chip-remove" onclick="removeExistingDeliveryAttachment('${deliveryId}',${jsArg(a.name)})" title="删除附件" aria-label="删除附件">×</button>
       </div>`;
     }).join('');
   }
@@ -5364,6 +5420,8 @@ function showDeliveryForm(deliveryId, forcePlanned) {
         ${existingAttachmentsHtml ? '<div style="margin-top:8px; font-size:12px; color:var(--text-secondary);">已有附件：</div>' + '<div class="file-list">' + existingAttachmentsHtml + '</div>' : ''}
       </div>
     </div>`;
+  } else {
+    uploadSection = '<p style="font-size:12px; color:var(--text-muted); margin:4px 0 0;">📎 附件功能未启用：请先到「数据管理 → 文档附件存档」设置本地存档路径，之后即可在这里添加附件。</p>';
   }
 
   const html = `
@@ -5402,8 +5460,8 @@ function showDeliveryForm(deliveryId, forcePlanned) {
     </div>
     <div class="form-row">
       <div class="form-group">
-        <label>交付件说明</label>
-        <textarea id="mDeliveryDesc" rows="2" placeholder="交付件更新内容">${item ? item.description : ''}</textarea>
+        <label>交付件说明 *</label>
+        <textarea id="mDeliveryDesc" rows="2" placeholder="交付件更新内容">${esc(item ? item.description : '')}</textarea>
       </div>
     </div>
     <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:12px 0 4px;">
@@ -5448,7 +5506,7 @@ function showDeliveryForm(deliveryId, forcePlanned) {
     ${uploadSection}
     <div style="text-align:right; margin-top:16px;">
       <button class="btn btn-outline" onclick="closeDeliveryForm()" style="margin-right:8px;">取消</button>
-      <button class="btn btn-primary" data-enter-submit id="btnSaveDelivery" onclick="saveDeliveryItem('${deliveryId || ''}')">保存并应用延期</button>
+      <button class="btn btn-primary" data-enter-submit id="btnSaveDelivery" onclick="saveDeliveryItem('${deliveryId || ''}')">${isExpected ? '保存' : '保存并应用延期'}</button>
     </div>
   `;
   openModal(html);
@@ -5483,11 +5541,6 @@ function toggleDeliveryProcessTaskSelect() {
   const type = document.getElementById('mDeliveryProcessImpactType').value;
   document.getElementById('mDeliveryProcessTaskSelectRow').style.display = type === 'specific' ? 'flex' : 'none';
 }
-function toggleDeliveryTaskSelect() {
-  toggleDeliveryBlockTaskSelect();
-  toggleDeliveryProcessTaskSelect();
-}
-
 function collectDeliveryAffectedTasks(impactType, checkboxClass, data) {
   if (impactType === 'none') return [];
   if (impactType === 'specific') {
@@ -5499,7 +5552,12 @@ function collectDeliveryAffectedTasks(impactType, checkboxClass, data) {
   return data.tasks.filter(isDelayAffectable).map(t => t.id);
 }
 
+var _deliverySaving = false;
 async function saveDeliveryItem(deliveryId) {
+if (_deliverySaving) return;
+_deliverySaving = true;
+const _delBtn = document.getElementById('btnSaveDelivery');
+if (_delBtn) { _delBtn.disabled = true; _delBtn.textContent = '保存中…'; }
 try {
   // 预期交付件新建时不渲染日期/工时栏，取值需容错
   const statusSel = document.getElementById('mDeliveryStatus');
@@ -5691,7 +5749,13 @@ try {
     _pendingDeliveryDelayModalTaskId = null;
     setTimeout(function() { showTaskDelays(reopenTaskId); }, 100);
   }
-} catch(e) { console.error('saveDeliveryItem error:', e); }
+} catch(e) {
+  console.error('saveDeliveryItem error:', e);
+  showToast('保存交付件更新失败：' + ((e && e.message) || '未知错误'), 'error');
+} finally {
+  _deliverySaving = false;
+  if (_delBtn) { _delBtn.disabled = false; _delBtn.textContent = '保存并应用延期'; }
+}
 }
 
 function deleteDeliveryItem(id) {
@@ -5739,7 +5803,7 @@ function taskNamesForDeliveryItem(taskIds, data) {
   if (!taskIds || taskIds.length === 0) return '<li>无</li>';
   return taskIds.map(tid => {
     const task = data.tasks.find(t => t.id === tid);
-    return task ? `<li>[${task.projectName}] ${task.taskName} — 当前完成时间: ${task.currentEndDate}</li>` : '';
+    return task ? `<li>[${esc(task.projectName)}] ${esc(task.taskName)} — 当前完成时间: ${esc(task.currentEndDate)}</li>` : '';
   }).join('');
 }
 
@@ -5763,11 +5827,12 @@ function showDeliveryItemDetail(deliveryId) {
 
   if (hasArchive && attachCount > 0) {
     var attachItems = item.attachments.map(function(a) {
+      var safeName = esc(a.name);
       return '<div class="attachment-item">' +
-        '<span class="attachment-item-name" title="' + a.name + '">📎 ' + a.name + '</span>' +
+        '<span class="attachment-item-name" title="' + safeName + '">📎 ' + safeName + '</span>' +
         '<span class="attachment-item-size">' + formatFileSize(a.size) + '</span>' +
-        '<button class="btn btn-outline btn-sm" onclick="openDeliveryAttachmentById(\'' + deliveryId + '\',\'' + a.name.replace(/'/g, "\\'") + '\')">打开</button>' +
-        '<button class="btn btn-danger btn-sm" onclick="deleteDeliveryAttachmentById(\'' + deliveryId + '\',\'' + a.name.replace(/'/g, "\\'") + '\')">删除</button>' +
+        '<button class="btn btn-outline btn-sm" onclick="openDeliveryAttachmentById(\'' + esc(deliveryId) + '\',' + jsArg(a.name) + ')">打开</button>' +
+        '<button class="btn btn-danger btn-sm" onclick="deleteDeliveryAttachmentById(\'' + esc(deliveryId) + '\',' + jsArg(a.name) + ')">删除</button>' +
         '</div>';
     }).join('');
     attachmentSection = `
@@ -5793,7 +5858,7 @@ function showDeliveryItemDetail(deliveryId) {
       <div class="form-group"><label>开始处理日期</label><p>${formatDate(item.processStartDate || item.date)}</p></div>
       <div class="form-group"><label>处理时长</label><p>${processDisplay}</p></div>
     </div>
-    <div class="form-group" style="margin-bottom:12px;"><label>交付件说明</label><p>${item.description}</p></div>
+    <div class="form-group" style="margin-bottom:12px;"><label>交付件说明</label><p>${esc(item.description)}</p></div>
     <div style="margin:12px 0 8px; font-size:13px; font-weight:600; color:var(--text-primary);">影响一：交付件阻塞 (${blockScopeText})</div>
     <ul style="margin-top:6px; padding-left:20px; font-size:13px;">${taskNamesForDeliveryItem(item.blockAffectedTaskIds, data)}</ul>
     <div style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">导致延期：${blockDelayDisplay}</div>
@@ -5820,50 +5885,6 @@ function deleteDeliveryAttachmentById(deliveryId, filename) {
     showToast('已删除附件: ' + filename);
     showDeliveryItemDetail(deliveryId);
   });
-}
-
-// Temp item list pagination
-const TEMP_PAGE_SIZE_KEY = 'tm-temp-page-size';
-const TEMP_PAGE_KEY = 'tm-temp-page';
-let _tempCurrentPage = 1;
-
-function getTempPageSize() {
-  const v = localStorage.getItem(TEMP_PAGE_SIZE_KEY);
-  if (v === '10' || v === '20') return parseInt(v, 10);
-  return 20;
-}
-
-function setTempPageSize(size) {
-  localStorage.setItem(TEMP_PAGE_SIZE_KEY, String(size));
-}
-
-function getTempCurrentPage() {
-  return _tempCurrentPage || 1;
-}
-
-function setTempCurrentPage(page) {
-  _tempCurrentPage = page;
-}
-
-function onTempPageSizeChange() {
-  const size = parseInt(document.getElementById('tempPageSize').value, 10);
-  setTempPageSize(size);
-  setTempCurrentPage(1);
-  renderTempItems();
-}
-
-function renderTempPagination(total, pageSize, currentPage, onPageChange) {
-  return buildPaginationHtml(total, pageSize, currentPage, onPageChange, 'pgJumpTemp');
-}
-
-function changeTempPage(page) {
-  const data = loadData();
-  const pageSize = getTempPageSize();
-  const totalPages = Math.max(1, Math.ceil(data.tempItems.length / pageSize));
-  if (page < 1) page = 1;
-  if (page > totalPages) page = totalPages;
-  setTempCurrentPage(page);
-  renderTempItems();
 }
 
 // ====== Unified Delay Items (临时事项 + 交付件更新) ======
@@ -5945,7 +5966,7 @@ function renderDelayItems() {
   }
 
   if (combined.length === 0) {
-    document.getElementById('delayList').innerHTML = '<div class="empty-state"><p>暂无延期记录</p></div>';
+    document.getElementById('delayList').innerHTML = '<div class="empty-state"><p>暂无延期记录</p><p style="font-size:12px;color:var(--text-muted);margin-top:6px;">在「任务管理」里新增临时事项 / 交付件更新后，相关的延期会显示在这里</p></div>';
     const pag = document.getElementById('delayPagination');
     if (pag) pag.innerHTML = '';
     const info = document.getElementById('delayPageInfo');
@@ -5995,7 +6016,7 @@ function renderDelayItems() {
     function makeChips(taskIds) {
       return (taskIds || []).map(tid => {
         const task = data.tasks.find(t => t.id === tid);
-        return task ? `<span class="impact-chip" title="[${task.projectName}] ${task.taskName}">[${task.projectName}] ${task.taskName}</span>` : '';
+        return task ? `<span class="impact-chip" title="[${esc(task.projectName)}] ${esc(task.taskName)}">[${esc(task.projectName)}] ${esc(task.taskName)}</span>` : '';
       }).filter(s => s !== '');
     }
 
@@ -6009,8 +6030,8 @@ function renderDelayItems() {
       const visibleChips = chips.slice(0, 2).join(' ');
       const hiddenChips = chips.slice(2).join(' ');
       return labelTag + visibleChips +
-        '<span class="expand-link" onclick="toggleAffectedTasks(this,\'' + item.id + '\')"> +' + (chips.length - 2) + ' 个</span>' +
-        '<span class="affected-hidden" id="affected-extra-' + item.id + '" style="display:none;"> ' + hiddenChips + '</span>';
+        '<span class="expand-link" onclick="toggleAffectedTasks(this,\'' + esc(item.id) + '\')"> +' + (chips.length - 2) + ' 个</span>' +
+        '<span class="affected-hidden" id="affected-extra-' + esc(item.id) + '" style="display:none;"> ' + hiddenChips + '</span>';
     }
 
     let affectedCell = '-';
@@ -6071,7 +6092,7 @@ function renderDelayItems() {
     html += `<tr>
       <td><span class="type-tag ${typeClass}">${typeLabel}</span></td>
       <td style="white-space:nowrap;">${formatDate(isDelivery ? getDeliveryStatDate(item) : item.date)}</td>
-      <td><code style="font-size:11px; background:var(--bg-light); padding:1px 4px; border-radius:3px; cursor:pointer;" title="${dispId}" onclick="${copyFn}">${dispIdShort}</code></td>
+      <td><code style="font-size:11px; background:var(--bg-light); padding:1px 4px; border-radius:3px; cursor:pointer;" title="${esc(dispId)}" onclick="${copyFn}">${esc(dispIdShort)}</code></td>
       <td>${durationDisplay}</td>
       <td title="${escAttr(item.description || '')}" style="width:220px; max-width:240px; white-space:normal; vertical-align:top;"><span class="delay-desc">${escAttr(item.description || '')}</span>${item.unplanned ? `<span class="unplanned-tag clickable" onclick="jumpToTaskFromTemp('${item.id}')" title="点击跳转到对应的待办任务">计划外</span>` : (item.unplannedAdjusted ? `<span class="unplanned-tag adjusted clickable" onclick="jumpToTaskFromTemp('${item.id}')" title="曾标记为计划外，现已取消勾选；点击仍可跳转到对应任务">计划已调整</span>` : '')}</td>
       <td>${delayDisplay}</td>
@@ -6113,7 +6134,7 @@ function showTempItemDetail(tempId) {
 
   const affectedNames = item.affectedTaskIds.map(tid => {
     const task = data.tasks.find(t => t.id === tid);
-    return task ? `<li>[${task.projectName}] ${task.taskName} — 当前完成时间: ${task.currentEndDate}</li>` : '';
+    return task ? `<li>[${esc(task.projectName)}] ${esc(task.taskName)} — 当前完成时间: ${esc(task.currentEndDate)}</li>` : '';
   }).join('');
 
   const durationDisplay = item.status === 'planned'
@@ -6130,11 +6151,12 @@ function showTempItemDetail(tempId) {
 
   if (hasArchive && attachCount > 0) {
     var attachItems = item.attachments.map(function(a) {
+      var safeName = esc(a.name);
       return '<div class="attachment-item">' +
-        '<span class="attachment-item-name" title="' + a.name + '">📎 ' + a.name + '</span>' +
+        '<span class="attachment-item-name" title="' + safeName + '">📎 ' + safeName + '</span>' +
         '<span class="attachment-item-size">' + formatFileSize(a.size) + '</span>' +
-        '<button class="btn btn-outline btn-sm" onclick="openAttachmentById(\'' + tempId + '\',\'' + a.name.replace(/'/g, "\\'") + '\')">打开</button>' +
-        '<button class="btn btn-danger btn-sm" onclick="deleteAttachmentById(\'' + tempId + '\',\'' + a.name.replace(/'/g, "\\'") + '\')">删除</button>' +
+        '<button class="btn btn-outline btn-sm" onclick="openAttachmentById(\'' + esc(tempId) + '\',' + jsArg(a.name) + ')">打开</button>' +
+        '<button class="btn btn-danger btn-sm" onclick="deleteAttachmentById(\'' + esc(tempId) + '\',' + jsArg(a.name) + ')">删除</button>' +
         '</div>';
     }).join('');
     attachmentSection = `
@@ -6160,7 +6182,7 @@ function showTempItemDetail(tempId) {
       <div class="form-group"><label>时长</label><p>${durationDisplay}</p></div>
       <div class="form-group"><label>导致延期</label><p>${delayDisplay}</p></div>
     </div>
-    <div class="form-group" style="margin-bottom:12px;"><label>事项描述</label><p>${item.description}</p></div>
+    <div class="form-group" style="margin-bottom:12px;"><label>事项描述</label><p>${esc(item.description)}</p></div>
     <div class="form-group"><label>影响范围：${item.impactType === 'all' ? '所有未完成任务' : '指定任务'}</label></div>
     <div class="form-group"><label>受影响的任务：</label>
       <ul style="margin-top:6px; padding-left:20px; font-size:13px;">${affectedNames || '<li>无</li>'}</ul>
@@ -6368,11 +6390,11 @@ function renderReview() {
         const delayHours = getTempItemDelayHours(item);
         const delayDays = (delayHours / 8).toFixed(1);
         const impactScope = item.impactType === 'all' ? '所有未完成任务' : `${affected.length} 个任务`;
-        const affectedProjects = [...new Set(affected.map(t => t.projectName))].join('、') || '-';
-        const affectedTags = affected.map(t => `<span style="display:inline-block; margin:2px 4px 2px 0; padding:2px 6px; background:#f0f0f0; border-radius:4px; font-size:12px;">${t.projectName} ${t.taskName}</span>`).join('') || '-';
+        const affectedProjects = esc([...new Set(affected.map(t => t.projectName))].join('、') || '-');
+        const affectedTags = affected.map(t => `<span style="display:inline-block; margin:2px 4px 2px 0; padding:2px 6px; background:#f0f0f0; border-radius:4px; font-size:12px;">${esc(t.projectName)} ${esc(t.taskName)}</span>`).join('') || '-';
         html += `<tr>
           <td class="date-cell">${formatDate(item.date)}</td>
-          <td>${item.description}</td>
+          <td>${esc(item.description)}</td>
           <td style="white-space:nowrap;">${delayHours}h (${delayDays}天)</td>
           <td>${impactScope}</td>
           <td>${affectedTags}</td>
@@ -6390,11 +6412,11 @@ function renderReview() {
         const processHours = getDeliveryItemProcessHours(item);
         const processDays = (processHours / 8).toFixed(1);
         const impactScope = item.impactType === 'all' ? '所有未完成任务' : `${affected.length} 个任务`;
-        const affectedProjects = [...new Set(affected.map(t => t.projectName))].join('、') || '-';
-        const affectedTags = affected.map(t => `<span style="display:inline-block; margin:2px 4px 2px 0; padding:2px 6px; background:#f0f0f0; border-radius:4px; font-size:12px;">${t.projectName} ${t.taskName}</span>`).join('') || '-';
+        const affectedProjects = esc([...new Set(affected.map(t => t.projectName))].join('、') || '-');
+        const affectedTags = affected.map(t => `<span style="display:inline-block; margin:2px 4px 2px 0; padding:2px 6px; background:#f0f0f0; border-radius:4px; font-size:12px;">${esc(t.projectName)} ${esc(t.taskName)}</span>`).join('') || '-';
         html += `<tr>
           <td class="date-cell">${formatDate(item.date)}</td>
-          <td>${item.description}</td>
+          <td>${esc(item.description)}</td>
           <td style="white-space:nowrap;">${processHours}h (${processDays}天)</td>
           <td>${impactScope}</td>
           <td>${affectedTags}</td>
@@ -6491,9 +6513,9 @@ function renderReview() {
     }
     const daysTask = (row.delayHours / 8).toFixed(1);
     html += `<tr>
-      <td>${t.projectName}</td>
-      <td class="project-name-cell" title="${t.projectTitle || ''}">${t.projectTitle || '-'}</td>
-      <td class="task-name-cell" title="${t.taskName}">${t.taskName}</td>
+      <td>${esc(t.projectName)}</td>
+      <td class="project-name-cell" title="${esc(t.projectTitle || '')}">${esc(t.projectTitle || '-')}</td>
+      <td class="task-name-cell" title="${esc(t.taskName)}">${esc(t.taskName)}</td>
       <td class="date-cell" title="${dOnly(t.plannedEndDate)}">${dOnly(t.plannedEndDate) || '-'}</td>
       <td class="date-cell" style="${t.adjustedEndDate ? 'color:#f59e0b; font-weight:500;' : ''}" title="${dOnly(t.adjustedEndDate) || ''}">${t.adjustedEndDate ? dOnly(t.adjustedEndDate) : '-'}</td>
       <td class="date-cell" title="${dOnly(t.currentEndDate)}">${dOnly(t.currentEndDate) || '-'}</td>
@@ -7260,9 +7282,10 @@ function loadXlsxLib() {
   if (_xlsxPromise) return _xlsxPromise;
   _xlsxPromise = new Promise(function (resolve, reject) {
     const s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    // 使用随项目分发的本地 xlsx 库，离线可用，不依赖第三方 CDN
+    s.src = 'xlsx.full.min.js';
     s.onload = function () { resolve(); };
-    s.onerror = function () { _xlsxPromise = null; reject(new Error('xlsx load failed')); };
+    s.onerror = function () { _xlsxPromise = null; reject(new Error('Excel 导出组件 xlsx.full.min.js 加载失败（请确认它与 index.html 在同一目录）')); };
     document.head.appendChild(s);
   });
   return _xlsxPromise;
@@ -7376,41 +7399,26 @@ function importData(event) {
         if (!d.processAffectedTaskIds) d.processAffectedTaskIds = [];
         if (!d.processStartDate) d.processStartDate = d.deliveryDate || d.date;
       });
-      const choice = confirm(
-        `将导入 ${imported.tasks.length} 条任务、${imported.tempItems.length} 条临时事项和 ${imported.deliveryItems.length} 条交付件更新。\n` +
-        `点击「确定」覆盖当前数据，点击「取消」合并到当前数据。`
-      );
-      const data = loadData();
-      if (choice) {
-        // Overwrite
-        clearSessionAdded();
-        saveData(imported);
-        showToast('数据已覆盖导入');
-      } else {
-        // Merge: append new tasks/tempItems/deliveryItems with new IDs to avoid conflicts
-        const existingTaskIds = new Set(data.tasks.map(t => t.id));
-        const existingTempIds = new Set(data.tempItems.map(t => t.id));
-        const existingDeliveryIds = new Set(data.deliveryItems.map(t => t.id));
-        imported.tasks.forEach(t => {
-          if (!existingTaskIds.has(t.id)) {
-            data.tasks.push(t);
-            markSessionAdded(t.id);
-          }
-        });
-        imported.tempItems.forEach(t => {
-          if (!existingTempIds.has(t.id)) {
-            data.tempItems.push(t);
-          }
-        });
-        imported.deliveryItems.forEach(t => {
-          if (!existingDeliveryIds.has(t.id)) {
-            data.deliveryItems.push(t);
-          }
-        });
-        saveData(data);
-        showToast(`已合并导入：新增 ${imported.tasks.filter(t => !existingTaskIds.has(t.id)).length} 条任务，${imported.tempItems.filter(t => !existingTempIds.has(t.id)).length} 条临时事项，${imported.deliveryItems.filter(t => !existingDeliveryIds.has(t.id)).length} 条交付件更新`);
-      }
-      renderTasks();
+      // 用自制双按钮弹窗区分「覆盖 / 合并」，避免原生 confirm 的确定/取消语义反直觉
+      _pendingJsonImport = imported;
+      openModal(`
+        <div class="modal-header">
+          <h3>导入数据</h3>
+          <button class="modal-close" onclick="_pendingJsonImport=null;closeModal()" aria-label="关闭">&times;</button>
+        </div>
+        <p style="font-size:14px; line-height:1.8; margin-bottom:12px;">
+          文件中包含 <b>${imported.tasks.length}</b> 条任务、<b>${imported.tempItems.length}</b> 条临时事项、<b>${imported.deliveryItems.length}</b> 条交付件更新。请选择导入方式：
+        </p>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <button class="btn btn-primary" style="text-align:left; white-space:normal; padding:12px 14px;" onclick="applyJsonImport('merge')">
+            <b>合并到当前数据</b><br><span style="font-size:12px; opacity:.9;">保留现有数据，只追加文件里不存在的新条目（按 ID 去重）</span>
+          </button>
+          <button class="btn btn-danger" style="text-align:left; white-space:normal; padding:12px 14px;" onclick="applyJsonImport('overwrite')">
+            <b>覆盖当前数据</b><br><span style="font-size:12px; opacity:.9;">用文件内容整体替换现有数据；导入后本次会话内仍可点顶部「↩ 撤回」恢复</span>
+          </button>
+          <button class="btn btn-outline" onclick="_pendingJsonImport=null;closeModal()">取消</button>
+        </div>
+      `);
     } catch {
       showToast('JSON 解析失败，请检查文件格式', 'error');
     }
@@ -7419,12 +7427,70 @@ function importData(event) {
   event.target.value = '';
 }
 
-function clearAllData() {
-  if (!confirm('确定清空所有数据？此操作不可恢复！')) return;
-  if (!confirm('再次确认：真的要清空所有任务和临时事项吗？')) return;
-  saveData({ tasks: [], tempItems: [], holidays: [] });
-  showToast("所有数据已清空");
+let _pendingJsonImport = null;
+
+function applyJsonImport(mode) {
+  const imported = _pendingJsonImport;
+  if (!imported) return;
+  _pendingJsonImport = null;
+  const data = loadData();
+  if (mode === 'overwrite') {
+    clearSessionAdded();
+    saveData(imported);
+    showToast('数据已覆盖导入（可在顶部「↩ 撤回」恢复）');
+  } else {
+    const existingTaskIds = new Set(data.tasks.map(t => t.id));
+    const existingTempIds = new Set(data.tempItems.map(t => t.id));
+    const existingDeliveryIds = new Set(data.deliveryItems.map(t => t.id));
+    let addedTasks = 0, addedTemps = 0, addedDeliveries = 0;
+    imported.tasks.forEach(t => {
+      if (!existingTaskIds.has(t.id)) { data.tasks.push(t); markSessionAdded(t.id); addedTasks++; }
+    });
+    imported.tempItems.forEach(t => {
+      if (!existingTempIds.has(t.id)) { data.tempItems.push(t); addedTemps++; }
+    });
+    imported.deliveryItems.forEach(t => {
+      if (!existingDeliveryIds.has(t.id)) { data.deliveryItems.push(t); addedDeliveries++; }
+    });
+    // 合并导入的项目属性（文件里有、本地没有的项目号）
+    if (imported.projectAttrs && typeof imported.projectAttrs === 'object') {
+      data.projectAttrs = data.projectAttrs || {};
+      Object.keys(imported.projectAttrs).forEach(k => { if (!data.projectAttrs[k]) data.projectAttrs[k] = imported.projectAttrs[k]; });
+    }
+    saveData(data);
+    showToast(`已合并导入：新增 ${addedTasks} 条任务，${addedTemps} 条临时事项，${addedDeliveries} 条交付件更新`);
+  }
+  closeModal();
   renderTasks();
+  renderTempItems();
+  renderDeliveryItems();
+  try { updateDataStatus(); } catch (e) {}
+}
+
+function clearAllData() {
+  openModal(`
+    <div class="modal-header">
+      <h3>清空所有数据</h3>
+      <button class="modal-close" onclick="closeModal()" aria-label="关闭">&times;</button>
+    </div>
+    <p style="font-size:14px; line-height:1.8; margin-bottom:12px;">
+      将删除全部 <b>任务、临时事项、交付件更新、项目属性与自定义排序</b>，以及节假日缓存等本地数据。<br>
+      <span style="color:var(--text-secondary); font-size:13px;">此操作影响范围很大；仅本次会话内可点顶部「↩ 撤回」恢复，刷新页面后不可恢复。建议先「导出数据 (JSON)」备份。</span>
+    </p>
+    <div style="display:flex; gap:10px; justify-content:flex-end;">
+      <button class="btn btn-outline" onclick="closeModal()">取消</button>
+      <button class="btn btn-danger" onclick="executeClearAllData()">确认清空</button>
+    </div>
+  `);
+}
+
+function executeClearAllData() {
+  // 所有数据字段一并清空（不能漏 deliveryItems / projectAttrs / projectOrder）
+  saveData({ tasks: [], tempItems: [], deliveryItems: [], projectAttrs: {}, projectOrder: [], holidays: [] });
+  _visibleProjects = null;
+  closeModal();
+  showUndoToast('所有数据已清空');
+  try { renderTasks(); renderTempItems(); renderDeliveryItems(); renderProjNav(); updateDataStatus(); } catch (e) {}
 }
 
 // ====== 附件目录体检与修复 ======
@@ -7859,6 +7925,7 @@ const GH_TOKEN_KEY = 'tm-gh-token';
 const GH_SYNC_KEY = 'tm-gh-sync';
 const GH_API = 'https://api.github.com';
 let _ghTokenMemory = ''; // 未勾选「记住令牌」时仅存内存，刷新即失效
+// 勾选「记住令牌」→ 长期保存在本机 localStorage（不写入导出数据）；未勾选 → 仅本次页面会话内存有效
 
 function ghVal(id) { const el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; }
 
@@ -7880,6 +7947,7 @@ function ghSaveConfig() {
     localStorage.setItem(GH_CONFIG_KEY, JSON.stringify(ghConfig()));
     const remember = document.getElementById('ghRemember') && document.getElementById('ghRemember').checked;
     const typed = ghVal('ghToken');
+    try { sessionStorage.removeItem(GH_TOKEN_KEY); } catch (_) {}
     if (remember && typed) { localStorage.setItem(GH_TOKEN_KEY, typed); _ghTokenMemory = ''; }
     else { localStorage.removeItem(GH_TOKEN_KEY); _ghTokenMemory = typed; }
   } catch (e) {}
@@ -7904,7 +7972,13 @@ function ghLoadConfig() {
   if (autoBox) autoBox.checked = !!cfg.autoSync;
   if (cfg.autoSync) ghRestoreAutoStatus(); else ghSetAutoStatus('', '');
   let tok = '';
-  try { tok = localStorage.getItem(GH_TOKEN_KEY) || ''; } catch (e) {}
+  try {
+    // 兼容旧版本可能存过的 sessionStorage 令牌：并入 localStorage（长期保存）
+    const legacy = sessionStorage.getItem(GH_TOKEN_KEY);
+    if (legacy && !localStorage.getItem(GH_TOKEN_KEY)) localStorage.setItem(GH_TOKEN_KEY, legacy);
+    try { sessionStorage.removeItem(GH_TOKEN_KEY); } catch (_) {}
+    tok = localStorage.getItem(GH_TOKEN_KEY) || '';
+  } catch (e) {}
   const tEl = document.getElementById('ghToken');
   if (tEl) tEl.value = tok;
   const rEl = document.getElementById('ghRemember');
@@ -7957,11 +8031,6 @@ function ghB64Encode(str) {
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-function ghB64Decode(b64) {
-  const bytes = ghB64DecodeBytes(b64);
-  return new TextDecoder().decode(bytes);
-}
-
 // 二进制安全的 base64（附件本体用）：分块转换避免大文件卡死
 function ghB64EncodeBytes(bytes) {
   const CH = 0x8000;
@@ -8002,7 +8071,7 @@ async function ghApi(method, url, body) {
     if (code === 401) msg = '令牌无效或已过期（401）';
     else if (code === 403) msg = '权限不足或被限流（403）：私有仓库需对该仓库授予 Contents 读写权限';
     else if (code === 404) msg = '仓库或文件不存在（404）：请检查仓库名与文件路径';
-    else if (code === 409) msg = '远端文件已存在且缺少 sha（409）';
+    else if (code === 409) msg = '远端文件冲突（409）：文件在本次读取后被其他设备修改，或缺少当前 sha；请先点「对比云端差异」或「拉取」后再上传';
     else if (code === 422) msg = '提交被拒绝（422）：内容或分支有误';
     const err = new Error(msg); err.status = code; throw err;
   }
@@ -8299,13 +8368,20 @@ async function ghUpload(opts) {
       // 冲突：远端已被其他设备改动 → 拒绝覆盖
       setGhStatus('<span style="color:#dc3545;font-weight:600;">检测到冲突，已拒绝覆盖（远端已被其他设备改动）</span>');
       if (!silent) {
-        alert('检测到冲突，已拒绝覆盖。\n\n' +
-          '本机上次同步的远端 sha：' + (sync.sha || '').slice(0, 7) + '\n' +
-          '远端当前 sha：' + remote.sha.slice(0, 7) + '\n\n' +
-          '为避免丢失其他设备的改动，本次上传已取消。\n' +
-          '可先点「🔍 对比云端差异」看清改了什么，再决定：\n' +
-          '· 采纳远端 → 点「⬇ 从 GitHub 拉取」\n' +
-          '· 以本地为准 → 点「⚠ 强制覆盖上传」');
+        openModal(`
+          <div class="modal-header"><h3>检测到冲突，已拒绝覆盖</h3><button class="modal-close" onclick="closeModal()" aria-label="关闭">&times;</button></div>
+          <p style="font-size:14px; line-height:1.8; margin-bottom:12px;">
+            远端已被其他设备改动，为避免丢失改动，本次上传已取消。<br>
+            本机上次同步的远端 sha：<code>${esc((sync.sha || '').slice(0, 7))}</code><br>
+            远端当前 sha：<code>${esc(remote.sha.slice(0, 7))}</code>
+          </p>
+          <p style="font-size:13px; line-height:1.8; color:var(--text-secondary); margin-bottom:14px;">
+            可先点「🔍 对比云端差异」看清改了什么，再决定：<br>
+            · 采纳远端 → 点「⬇ 从 GitHub 拉取」<br>
+            · 以本地为准 → 点「⚠ 强制覆盖上传」
+          </p>
+          <div style="text-align:right;"><button class="btn btn-outline" onclick="closeModal()">知道了</button></div>
+        `);
       }
       return { ok: false, reason: 'conflict' };
     }
@@ -8369,7 +8445,14 @@ async function ghUpload(opts) {
 
 async function ghPull() {
   const cfg = ghConfig();
-  if (!confirm(`从 ${cfg.repo} 的 ${cfg.path} 拉取并覆盖本地数据？\n覆盖后可用顶部「↩ 撤回」恢复。`)) return;
+  const sync0 = ghGetSync();
+  const localDirty = sync0.localHash ? (sync0.localHash !== ghLocalFingerprint()) : false;
+  let localHasData = false;
+  try { const d = loadData(); localHasData = d.tasks.length + d.tempItems.length + d.deliveryItems.length > 0; } catch (e) {}
+  const dirtyWarn = localDirty
+    ? '\n\n⚠ 本地有尚未同步到 GitHub 的改动！拉取会用远端数据整体覆盖本地（可在拉取后立即点顶部「↩ 撤回」恢复）。'
+    : (localHasData && !sync0.sha ? '\n\n⚠ 本地已有数据但从未同步过，拉取会用远端数据覆盖本地（可撤回）。' : '');
+  if (!confirm(`从 ${cfg.repo} 的 ${cfg.path} 拉取并覆盖本地数据？\n覆盖后可用顶部「↩ 撤回」恢复。${dirtyWarn}`)) return;
   ghSaveConfig();
   setGhBusy(true);
   setGhStatus('正在拉取远端数据…');
@@ -8589,36 +8672,83 @@ function parseCsvRow(parts, colMap) {
   return { projectName: parts[0] || '', projectTitle: parts[1] || '', taskName: parts[2] || '', startDate: parts[3] || '', plannedEndDate: parts[4] || '', status: parts[5] || '未开始' };
 }
 
+// 按分隔符解析 CSV（支持双引号包裹字段、字段内逗号/换行、以及 "" 转义引号）
+// 返回 [{ cells: [...], line: 起始行号 }]
+function parseCsvWithDelim(text, delim) {
+  const records = [];
+  let field = '', row = [], inQuotes = false, line = 1, startLine = 1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else {
+        if (ch === '\n') line++;
+        field += ch;
+      }
+    } else if (ch === '"' && field === '') {
+      inQuotes = true;
+    } else if (ch === delim) {
+      row.push(field); field = '';
+    } else if (ch === '\n') {
+      row.push(field); field = '';
+      records.push({ cells: row.map(c => c.trim()), line: startLine });
+      row = []; line++; startLine = line;
+    } else if (ch === '\r') {
+      // 兼容 \r\n 与单独的 \r
+      if (text[i + 1] === '\n') continue;
+      row.push(field); field = '';
+      records.push({ cells: row.map(c => c.trim()), line: startLine });
+      row = []; line++; startLine = line;
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    records.push({ cells: row.map(c => c.trim()), line: startLine });
+  }
+  return records;
+}
+
 // 解析 CSV 文本 → { rows, errors }（纯函数，便于单测）
 function parseCsvImport(raw) {
   const rows = [];
   const errors = [];
-  const lines = raw.split('\n').map(l => l.trim()).filter(l => l);
+  const text = String(raw == null ? '' : raw).replace(/^\uFEFF/, '');
   const delimiters = ['\t', ',', ';', '|'];
-  const pickDelim = function(line) {
+  const pickDelim = function(sample) {
     let best = ',', bestCount = 0;
     delimiters.forEach(function(d) {
-      const count = (line || '').split(d).length;
+      // 只在引号外计数，避免字段内容里的逗号干扰
+      let count = 1, inQ = false;
+      for (let i = 0; i < sample.length; i++) {
+        const ch = sample[i];
+        if (ch === '"') inQ = !inQ;
+        else if (ch === d && !inQ) count++;
+      }
       if (count > bestCount) { bestCount = count; best = d; }
     });
     return best;
   };
 
+  const firstLine = (text.split('\n').find(l => l.trim()) || '');
+  const bestDelim = pickDelim(firstLine);
+  const records = parseCsvWithDelim(text, bestDelim).filter(r => r.cells.some(c => c !== ''));
+  if (records.length === 0) return { rows, errors };
+
   // 表头识别：建好 列名→索引 映射后，数据列顺序可任意
   let startIdx = 0;
   let colMap = null;
-  if (lines.length > 0) {
-    const detected = detectCsvHeader(lines[0].split(pickDelim(lines[0])).map(c => c.trim()));
-    if (detected) { colMap = detected; startIdx = 1; }
-  }
+  const detected = detectCsvHeader(records[0].cells);
+  if (detected) { colMap = detected; startIdx = 1; }
 
-  const sampleLine = lines[Math.min(startIdx, lines.length - 1)] || '';
-  const bestDelim = pickDelim(sampleLine);
-
-  for (let i = startIdx; i < lines.length; i++) {
-    const parts = lines[i].split(bestDelim).map(p => p.trim());
+  for (let i = startIdx; i < records.length; i++) {
+    const rec = records[i];
+    const parts = rec.cells;
     if (parts.length < 2) {
-      errors.push({ row: i + 1, msg: '至少需要项目号和任务名称两列' });
+      errors.push({ row: rec.line, msg: '至少需要项目号和任务名称两列' });
       continue;
     }
     const row = parseCsvRow(parts, colMap);
@@ -8629,12 +8759,13 @@ function parseCsvImport(raw) {
     const plannedEndDate = row.plannedEndDate;
     const status = row.status;
 
-    if (!projectName) { errors.push({ row: i + 1, msg: '项目号为空' }); continue; }
-    if (!taskName) { errors.push({ row: i + 1, msg: '任务名称为空' }); continue; }
+    if (!projectName) { errors.push({ row: rec.line, msg: '项目号为空' }); continue; }
+    if (!taskName) { errors.push({ row: rec.line, msg: '任务名称为空' }); continue; }
     const nStartDate = normalizeDate(startDate);
     const nPlannedEndDate = normalizeDate(plannedEndDate);
-    if (startDate && !nStartDate) { errors.push({ row: i + 1, msg: '开始时间格式无法识别: ' + startDate }); continue; }
-    if (plannedEndDate && !nPlannedEndDate) { errors.push({ row: i + 1, msg: '计划完成时间格式无法识别: ' + plannedEndDate }); continue; }
+    if (startDate && !nStartDate) { errors.push({ row: rec.line, msg: '开始时间格式无法识别: ' + startDate }); continue; }
+    if (plannedEndDate && !nPlannedEndDate) { errors.push({ row: rec.line, msg: '计划完成时间格式无法识别: ' + plannedEndDate }); continue; }
+    if (nStartDate && nPlannedEndDate && nPlannedEndDate < nStartDate) { errors.push({ row: rec.line, msg: '计划完成时间早于开始时间' }); continue; }
 
     const validStatus = ['未开始', '进行中', '已完成', '已延期', '暂停'];
     const finalStatus = validStatus.includes(status) ? status : '未开始';
@@ -8688,7 +8819,7 @@ function previewImportData() {
   if (importPreviewData.length > 0) {
     previewHtml += '<div class="import-preview"><table><thead><tr><th>项目号</th><th>项目名称</th><th>任务名称</th><th>开始时间</th><th>计划完成</th><th>状态</th></tr></thead><tbody>';
     importPreviewData.slice(0, 100).forEach(row => {
-      previewHtml += `<tr class="import-row-ok"><td>${row.projectName}</td><td>${row.projectTitle || '-'}</td><td>${row.taskName}</td><td>${row.startDate || '-'}</td><td>${row.plannedEndDate || '-'}</td><td>${row.status}</td></tr>`;
+      previewHtml += `<tr class="import-row-ok"><td>${esc(row.projectName)}</td><td>${esc(row.projectTitle || '-')}</td><td>${esc(row.taskName)}</td><td>${esc(row.startDate || '-')}</td><td>${esc(row.plannedEndDate || '-')}</td><td>${esc(row.status)}</td></tr>`;
     });
     if (importPreviewData.length > 100) {
       previewHtml += `<tr><td colspan="7" style="text-align:center; color:#999;">... 还有 ${importPreviewData.length - 100} 条数据</td></tr>`;
@@ -8698,7 +8829,7 @@ function previewImportData() {
 
   if (errors.length > 0) {
     previewHtml += '<div style="margin-top:8px; font-size:12px; color:#dc3545;">';
-    errors.slice(0, 10).forEach(e => { previewHtml += `<div>第 ${e.row} 行：${e.msg}</div>`; });
+    errors.slice(0, 10).forEach(e => { previewHtml += `<div>第 ${esc(e.row)} 行：${esc(e.msg)}</div>`; });
     if (errors.length > 10) previewHtml += `<div>... 还有 ${errors.length - 10} 条错误</div>`;
     previewHtml += '</div>';
   }
@@ -9076,6 +9207,25 @@ function executeBatchSupplement() {
   renderTempItems();
 }
 
+// 启动时重算全部任务；仅在结果有变化时直接落盘（不产生撤回快照、不触发自动上传）
+function recalcAllTasksOnLoad() {
+  const d = loadData();
+  let changed = false;
+  d.tasks.forEach(t => {
+    const snap = r => JSON.stringify([
+      r.currentEndDate || '', r.adjustedEndDate || '', r.status || '',
+      (r.delayRecords || []).map(x => [x.newEndDate || '', !!x._frozen])
+    ]);
+    const before = snap(t);
+    recalcTaskEndDate(t);
+    if (snap(t) !== before) changed = true;
+  });
+  if (changed) {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (e) {}
+  }
+  return changed;
+}
+
 // ====== Init ======
 async function init() {
   // 清理临时事项中的displayId字段（已废）
@@ -9091,6 +9241,8 @@ async function init() {
     saveData(data);
   }
 
+  // 启动时统一重算一次（修正旧版本遗留的误判：如新增版本被标为已延期、0 小时记录等）
+  try { recalcAllTasksOnLoad(); } catch (e) { console.error('初始化重算失败:', e); }
   updateDataStatus();
   renderTasks();
   // 刷新后回到上次所在的标签页
@@ -9111,10 +9263,34 @@ async function init() {
   } catch (e) {}
   // 初始化页面缩放（先做一次性迁移，让旧的手动设置回到自动适配）
   try { zoomMigrateToAuto(); applyZoom(); } catch (e) {}
-  // 异步加载官方节假日数据
-  await loadHolidaysFromAPI();
+  // 异步加载官方节假日数据；官方数据替换预估后如有变化，立即重算并刷新当前视图
+  try {
+    const holidayChanged = await loadHolidaysFromAPI();
+    if (holidayChanged && recalcAllTasksOnLoad()) {
+      updateDataStatus();
+      renderTasks();
+      if (document.getElementById('tab-delays').classList.contains('active')) renderDelayItems();
+      if (document.getElementById('tab-review').classList.contains('active')) renderReview();
+      if (document.getElementById('tab-heatmap').classList.contains('active')) renderHeatmap();
+      showToast('节假日数据已更新，已按新数据重算延期');
+    }
+  } catch (e) { console.warn('节假日加载失败:', e); }
   // 恢复存档路径
   initArchivePath();
+  // 多标签页同步：其他标签页改了数据时刷新当前页面，避免继续在旧数据上操作后被覆盖
+  window.addEventListener('storage', function (e) {
+    if (e.key !== STORAGE_KEY) return;
+    try {
+      updateDataStatus();
+      renderTasks();
+      renderTempItems();
+      renderDeliveryItems();
+      renderProjNav();
+      if (document.getElementById('tab-review').classList.contains('active')) renderReview();
+      if (document.getElementById('tab-heatmap').classList.contains('active')) renderHeatmap();
+      showToast('检测到其他标签页修改了数据，已自动刷新', 'info');
+    } catch (_) {}
+  });
   // 回车快速提交（保存 / 确认 / 确认调整…）
   try { initEnterToSubmit(); } catch (e) {}
 }

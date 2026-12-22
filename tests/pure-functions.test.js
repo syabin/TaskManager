@@ -1,0 +1,314 @@
+// 纯函数回归测试：在 Node 中沙箱加载 index.html 的内联脚本，直接调用核心纯函数断言。
+// 运行： node tests/pure-functions.test.js
+'use strict';
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const htmlPath = path.join(__dirname, '..', 'index.html');
+const html = fs.readFileSync(htmlPath, 'utf8');
+const scripts = [];
+html.replace(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi, (m, body) => { scripts.push(body); return m; });
+if (!scripts.length) { console.error('未找到内联脚本'); process.exit(1); }
+
+// 静默 console（脚本内部的节日拉取失败日志等）
+const quietConsole = { log() {}, info() {}, warn() {}, error() {}, debug() {} };
+
+function makeEl() {
+  const base = {
+    style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, contains() { return false; }, toggle() {} },
+    dataset: {}, children: [], childNodes: [],
+    appendChild() {}, addEventListener() {}, removeEventListener() {},
+    querySelector() { return makeEl(); }, querySelectorAll() { return []; },
+    getAttribute() { return null; }, setAttribute() {}, focus() {}, click() {}, blur() {}, remove() {},
+    value: '', checked: false, textContent: '', innerHTML: '', offsetParent: null,
+  };
+  return new Proxy(base, {
+    get(t, k) { if (k in t) return t[k]; if (typeof k === 'symbol') return undefined; return function () { return makeEl(); }; },
+    set(t, k, v) { t[k] = v; return true; },
+  });
+}
+
+const store = Object.create(null);
+const localStorage = {
+  getItem(k) { return k in store ? store[k] : null; },
+  setItem(k, v) { store[k] = String(v); },
+  removeItem(k) { delete store[k]; },
+};
+
+const ctx = {
+  console: quietConsole,
+  document: {
+    addEventListener() {}, getElementById() { return makeEl(); }, querySelector() { return makeEl(); },
+    querySelectorAll() { return []; }, createElement() { return makeEl(); },
+    body: makeEl(), documentElement: makeEl(), head: makeEl(),
+    visibilityState: 'visible', title: '', activeElement: null,
+  },
+  localStorage,
+  navigator: { userAgent: 'node-test', clipboard: { writeText: async () => {} } },
+  location: { href: 'file:///index.html', hash: '', search: '' },
+  setTimeout() { return 0; }, clearTimeout() {}, setInterval() { return 0; }, clearInterval() {},
+  requestAnimationFrame() { return 0; }, cancelAnimationFrame() {},
+  performance: { now: () => Date.now() },
+  fetch: async () => { throw new Error('offline test'); },
+  alert() {}, confirm() { return true; }, prompt() { return null; },
+  Blob: function () {}, FileReader: function () {},
+  URL: { createObjectURL() { return 'blob:x'; }, revokeObjectURL() {} },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  addEventListener() {}, removeEventListener() {},
+  getComputedStyle: () => ({ getPropertyValue() { return ''; } }),
+  history: {}, screen: { width: 1920, height: 1080 },
+  innerWidth: 1600, innerHeight: 900, outerWidth: 1600, devicePixelRatio: 1,
+  indexedDB: { open() { return {}; } },
+};
+ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(scripts.join('\n;\n'), ctx, { filename: 'index.inline.js' });
+
+let pass = 0, fail = 0;
+function check(name, cond, extra) {
+  if (cond) { pass++; return; }
+  fail++;
+  console.error('✗ ' + name + (extra !== undefined ? '  实际=' + JSON.stringify(extra) : ''));
+}
+function eq(name, actual, expected) {
+  check(name, JSON.stringify(actual) === JSON.stringify(expected), actual);
+}
+function hasFn(name) { check('函数存在: ' + name, typeof ctx[name] === 'function', typeof ctx[name]); return typeof ctx[name] === 'function'; }
+
+// ---------- esc / jsArg ----------
+if (hasFn('esc')) {
+  const out = ctx.esc('<script>"\'&`</script>');
+  check('esc 不含裸 < > " \' `', !/[<>"'`]/.test(out), out);
+  eq('esc(null)', ctx.esc(null), '');
+}
+if (hasFn('jsArg')) {
+  const out = ctx.jsArg('O\'Neil "x" <y>');
+  check('jsArg 输出可安全放入双引号属性', !/["'<>]/.test(out), out);
+  eq('jsArg 往返', JSON.parse(ctx.jsArg('O\'Neil "x" <y>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')), 'O\'Neil "x" <y>');
+}
+
+// ---------- normalizeDate ----------
+if (hasFn('normalizeDate')) {
+  const n = ctx.normalizeDate;
+  eq('ISO', n('2024-06-01'), '2024-06-01');
+  eq('YYYY/M/D', n('2024/6/1'), '2024-06-01');
+  eq('YYYY.M.D', n('2024.06.01'), '2024-06-01');
+  eq('中文', n('2024年6月1日'), '2024-06-01');
+  eq('MM/DD/YYYY', n('06/01/2024'), '2024-06-01');
+  eq('DD/MM/YYYY(首位>12)', n('25/12/2024'), '2024-12-25');
+  eq('MM/DD/YYYY(次位>12)', n('12/25/2024'), '2024-12-25');
+  eq('歧义按 MM/DD', n('01/02/2024'), '2024-01-02');
+  eq('DD.MM.YYYY', n('01.06.2024'), '2024-06-01');
+  eq('闰年 2/29', n('2024-02-29'), '2024-02-29');
+  eq('非闰年 2/29 拒绝', n('2023-02-29'), '');
+  eq('非法月份', n('2024-13-01'), '');
+  eq('非法日', n('2024-04-31'), '');
+  eq('空串', n(''), '');
+  eq('非日期文本', n('abc'), '');
+  eq('null', n(null), '');
+}
+
+// ---------- 工作日与节假日 ----------
+if (hasFn('isWorkingDay')) {
+  eq('元旦为节假日', ctx.isWorkingDay('2026-01-01'), false);
+  eq('普通周四为工作日', ctx.isWorkingDay('2026-03-05'), true);
+  eq('周日休息', ctx.isWorkingDay('2026-03-01'), false);
+  eq('调休周六(2/14)上班', ctx.isWorkingDay('2026-02-14'), true);
+  eq('调休周六(2/28)上班', ctx.isWorkingDay('2026-02-28'), true);
+  eq('春节假期(2/22)不上班', ctx.isWorkingDay('2026-02-22'), false);
+  eq('端午假期 6/19 不上班', ctx.isWorkingDay('2026-06-19'), false);
+}
+if (hasFn('hoursToWorkingDaysOffset')) {
+  eq('0h', ctx.hoursToWorkingDaysOffset(0), 0);
+  eq('-3h', ctx.hoursToWorkingDaysOffset(-3), 0);
+  eq('1h→1天', ctx.hoursToWorkingDaysOffset(1), 1);
+  eq('8h→1天', ctx.hoursToWorkingDaysOffset(8), 1);
+  eq('9h→2天', ctx.hoursToWorkingDaysOffset(9), 2);
+  eq('16h→2天', ctx.hoursToWorkingDaysOffset(16), 2);
+  eq('17h→3天', ctx.hoursToWorkingDaysOffset(17), 3);
+}
+if (hasFn('addWorkingDays')) {
+  eq('周五+1→调休周六', ctx.addWorkingDays('2026-02-13', 1), '2026-02-14');
+  eq('周五+2 跳过春节假期→2/23', ctx.addWorkingDays('2026-02-13', 2), '2026-02-23');
+  eq('调休周六+1→下周一', ctx.addWorkingDays('2026-02-28', 1), '2026-03-02');
+  eq('+0 原样返回', ctx.addWorkingDays('2026-03-05', 0), '2026-03-05');
+}
+if (hasFn('workingDaysBetween')) {
+  eq('跨春节 2 个工作日', ctx.workingDaysBetween('2026-02-13', '2026-02-23'), 2);
+  eq('同一天 0', ctx.workingDaysBetween('2026-03-05', '2026-03-05'), 0);
+  eq('逆序 0', ctx.workingDaysBetween('2026-03-09', '2026-03-05'), 0);
+}
+
+// ---------- recalcTaskEndDate ----------
+if (hasFn('recalcTaskEndDate') && hasFn('addWorkingDays')) {
+  function mkTask(over) {
+    return Object.assign({
+      id: 't1', projectName: 'P1', taskName: '任务', startDate: '2026-03-01',
+      plannedEndDate: '2026-03-05', adjustedEndDate: '', currentEndDate: '',
+      status: '进行中', delayRecords: [], pauseRecords: [], versions: [], currentVersion: 'R0',
+    }, over || {});
+  }
+  function rec(r) { return Object.assign({ id: 'r' + Math.random(), createdAt: '2026-03-04T10:00' }, r); }
+
+  // 1) 无记录：保持基准，不改状态
+  let t = mkTask();
+  ctx.recalcTaskEndDate(t);
+  eq('无记录 currentEndDate=基准', t.currentEndDate, '2026-03-05');
+  eq('无记录 状态不变', t.status, '进行中');
+
+  // 2) 8h 临时事项：顺延 1 个工作日 → 已延期
+  t = mkTask({ delayRecords: [rec({ type: 'temp', date: '2026-03-04', delayHours: 8 })] });
+  ctx.recalcTaskEndDate(t);
+  eq('8h 顺延 1 天', t.currentEndDate, '2026-03-06');
+  eq('实际顺延→已延期', t.status, '已延期');
+
+  // 3) 0h 记录：不顺延、不判延期
+  t = mkTask({ delayRecords: [rec({ type: 'temp', date: '2026-03-04', delayHours: 0 })] });
+  ctx.recalcTaskEndDate(t);
+  eq('0h 不顺延', t.currentEndDate, '2026-03-05');
+  eq('0h 不判已延期', t.status, '进行中');
+
+  // 4) 计划调整：归零，切基准，不算延期
+  t = mkTask({ delayRecords: [rec({ type: 'adjust', date: '2026-03-04', adjustToDate: '2026-03-10' })] });
+  ctx.recalcTaskEndDate(t);
+  eq('计划调整后 current=新目标', t.currentEndDate, '2026-03-10');
+  eq('计划调整写回 adjustedEndDate', t.adjustedEndDate, '2026-03-10');
+  eq('仅计划调整不算延期', t.status, '进行中');
+
+  // 5) 计划调整后再有 16h 临时事项：从新基准顺延 2 个工作日
+  t = mkTask({ delayRecords: [
+    rec({ type: 'adjust', date: '2026-03-04', adjustToDate: '2026-03-10' }),
+    rec({ type: 'temp', date: '2026-03-05', delayHours: 16, createdAt: '2026-03-05T09:00' }),
+  ] });
+  ctx.recalcTaskEndDate(t);
+  eq('调整后 16h→再顺延 2 天', t.currentEndDate, '2026-03-12');
+  eq('调整后有实际顺延→已延期', t.status, '已延期');
+
+  // 6) 状态记录：手动状态优先
+  t = mkTask({ delayRecords: [rec({ type: 'status', date: '2026-03-05', toStatus: '暂停' })] });
+  ctx.recalcTaskEndDate(t);
+  eq('status 记录优先', t.status, '暂停');
+
+  // 7) 暂停保护：暂停中即使有延期记录也不改成已延期
+  t = mkTask({ status: '暂停', delayRecords: [rec({ type: 'temp', date: '2026-03-04', delayHours: 8 })] });
+  ctx.recalcTaskEndDate(t);
+  eq('暂停保护：状态保持暂停', t.status, '暂停');
+
+  // 8) 交付件阻塞：3/6 到货 + 8h 处理 → 3/9
+  t = mkTask({ delayRecords: [rec({ type: 'delivery', date: '2026-03-06', effectType: 'block', deliveryDate: '2026-03-06', processHours: 8 })] });
+  ctx.recalcTaskEndDate(t);
+  eq('交付件阻塞顺延', t.currentEndDate, '2026-03-09');
+  eq('交付件阻塞→已延期', t.status, '已延期');
+
+  // 9) 已完成任务：状态不被改回已延期
+  t = mkTask({ status: '已完成', delayRecords: [rec({ type: 'temp', date: '2026-03-04', delayHours: 8 })] });
+  ctx.recalcTaskEndDate(t);
+  eq('已完成状态保持', t.status, '已完成');
+
+  // 10) 新建版本把完成时间推后 → 应判「已延期」
+  t = mkTask({
+    delayRecords: [rec({ type: 'version', date: '2026-03-04', version: 'R1', adjustToDate: '2026-03-10', previousEndDate: '2026-03-05' })],
+    versions: [{ version: 'R0' }, { version: 'R1', plannedEndDate: '2026-03-10' }],
+  });
+  ctx.recalcTaskEndDate(t);
+  eq('新版本推后完成时间→currentEndDate', t.currentEndDate, '2026-03-10');
+  eq('新版本推后完成时间→已延期', t.status, '已延期');
+
+  // 11) 新版本完成时间提前或不变 → 不判延期
+  t = mkTask({
+    delayRecords: [rec({ type: 'version', date: '2026-03-04', version: 'R1', adjustToDate: '2026-03-03', previousEndDate: '2026-03-05' })],
+    versions: [{ version: 'R0' }, { version: 'R1', plannedEndDate: '2026-03-03' }],
+  });
+  ctx.recalcTaskEndDate(t);
+  eq('新版本提前→不判延期', t.status, '进行中');
+
+  // 12) 新版本推后后，后续计划调整又调回 → 恢复非延期
+  t = mkTask({ delayRecords: [
+    rec({ type: 'version', date: '2026-03-04', version: 'R1', adjustToDate: '2026-03-10', previousEndDate: '2026-03-05' }),
+    rec({ type: 'adjust', date: '2026-03-06', adjustToDate: '2026-03-05', createdAt: '2026-03-06T10:00' }),
+  ] });
+  ctx.recalcTaskEndDate(t);
+  eq('后续计划调整调回→不判延期', t.status, '进行中');
+
+  // 13) 旧版本记录无 previousEndDate：从 versions 历史推断上一版计划完成时间
+  t = mkTask({
+    plannedEndDate: '2026-03-10',
+    versions: [{ version: 'R0', plannedEndDate: '2026-03-05' }, { version: 'R1', plannedEndDate: '2026-03-10' }],
+    delayRecords: [rec({ type: 'version', date: '2026-03-04', version: 'R1', adjustToDate: '2026-03-10' })],
+  });
+  ctx.recalcTaskEndDate(t);
+  eq('旧版本记录按历史推断→已延期', t.status, '已延期');
+
+  // 14) 同一天两条记录按 createdAt 时间戳排序（本地时间 vs UTC 混用）
+  t = mkTask({ delayRecords: [
+    rec({ type: 'temp', date: '2026-03-04', delayHours: 8, createdAt: '2026-03-04T09:00', reason: '先' }),
+    rec({ type: 'temp', date: '2026-03-04', delayHours: 16, createdAt: '2026-03-04T08:00:00.000Z', reason: '后' }),
+  ] });
+  ctx.recalcTaskEndDate(t);
+  // 8h + 16h = 24h → 3 个工作日：3/6、3/9、3/10
+  check('混合时间格式排序可正常计算', t.currentEndDate === '2026-03-10', t.currentEndDate);
+}
+
+// ---------- 缩放下限 ----------
+if (hasFn('zoomAutoScale')) {
+  const origMeasure = ctx.zoomMeasure;
+  ctx.zoomMeasure = () => ({ avail: 700, need: 2000 });
+  eq('自动缩放下限为 70%', ctx.zoomAutoScale('tasks'), 0.7);
+  ctx.zoomMeasure = origMeasure;
+}
+
+// ---------- CSV 解析 ----------
+if (hasFn('parseCsvWithDelim')) {
+  const recs = ctx.parseCsvWithDelim('a,b\n"x,1","y\nz",c\n', ',');
+  eq('CSV 引号状态机：2 条记录', recs.length, 2);
+  eq('CSV 引号内逗号保留', recs[1].cells[0], 'x,1');
+  eq('CSV 引号内换行保留', recs[1].cells[1], 'y\nz');
+  eq('CSV 第三列', recs[1].cells[2], 'c');
+  eq('CSV 行号记录', recs[1].line, 2);
+  const escRecs = ctx.parseCsvWithDelim('a,b\n"he said ""hi""",c\n', ',');
+  eq('CSV 双引号转义', escRecs[1].cells[0], 'he said "hi"');
+}
+
+if (hasFn('parseCsvImport')) {
+  const header = '项目号,项目名称,任务名称,开始时间,计划完成时间,状态';
+  let r = ctx.parseCsvImport('\uFEFF' + header + '\nPRJ-001,需求管理平台,需求分析,2024-06-01,2024-06-15,未开始\n');
+  eq('CSV 导入 1 行', r.rows.length, 1);
+  eq('CSV 导入 0 错误', r.errors.length, 0);
+  eq('CSV 导入字段', r.rows[0], { projectName: 'PRJ-001', projectTitle: '需求管理平台', taskName: '需求分析', startDate: '2024-06-01', plannedEndDate: '2024-06-15', status: '未开始' });
+
+  // 引号内逗号的字段
+  r = ctx.parseCsvImport(header + '\nPRJ-001,"平台,一期","任务,带逗号",2024-06-01,2024-06-15,进行中\n');
+  eq('CSV 引号字段导入成功', r.rows.length, 1);
+  eq('CSV 引号字段内容', [r.rows[0].projectTitle, r.rows[0].taskName], ['平台,一期', '任务,带逗号']);
+
+  // 非法日期 → 错误跳过
+  r = ctx.parseCsvImport(header + '\nPRJ-001,,任务A,2024-02-30,2024-06-15,未开始\n');
+  eq('非法开始日期进入错误', r.rows.length, 0);
+  check('非法日期错误文案', r.errors.length === 1 && /格式无法识别/.test(r.errors[0].msg), r.errors);
+
+  // 结束早于开始 → 错误
+  r = ctx.parseCsvImport(header + '\nPRJ-001,,任务A,2024-06-15,2024-06-01,未开始\n');
+  eq('结束早于开始被拒', r.rows.length, 0);
+  check('先后顺序错误文案', r.errors.length === 1 && /早于开始/.test(r.errors[0].msg), r.errors);
+
+  // 缺列
+  r = ctx.parseCsvImport(header + '\nPRJ-001\n');
+  eq('缺列被拒', r.rows.length, 0);
+  check('缺列错误文案', r.errors.length === 1, r.errors);
+
+  // 无表头 + Tab 分隔
+  r = ctx.parseCsvImport('PRJ-002\t项目B\t任务B\t2024/7/1\t2024/7/10\t未知状态\n');
+  eq('Tab 分隔+URL 日期导入', r.rows.length, 1);
+  eq('日期被规范化', [r.rows[0].startDate, r.rows[0].plannedEndDate], ['2024-07-01', '2024-07-10']);
+  eq('未知状态降级为未开始', r.rows[0].status, '未开始');
+
+  // 空文本
+  r = ctx.parseCsvImport('');
+  eq('空文本 0 行 0 错', [r.rows.length, r.errors.length], [0, 0]);
+}
+
+// ---------- 结果 ----------
+console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
+process.exit(fail ? 1 : 0);
