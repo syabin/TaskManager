@@ -448,6 +448,57 @@ if (hasFn('parseMeetingInviteText')) {
   eq('带行结构时地点', withHints.room, '403会议室');
 }
 
+// ---------- 异常年份修复（0001-… 脏数据） ----------
+if (hasFn('fixBrokenYearInDate')) {
+  const now = new Date(2026, 11, 23, 12, 0);
+  eq('0001 年月日时分→当前年', ctx.fixBrokenYearInDate('0001-12-23T10:00', now), '2026-12-23T10:00');
+  eq('0000 年同样修复', ctx.fixBrokenYearInDate('0000-01-05T08:30', now), '2026-01-05T08:30');
+  eq('正常年份不动', ctx.fixBrokenYearInDate('2026-12-23T10:00', now), '2026-12-23T10:00');
+  eq('闰日兜底(2026 非闰年)', ctx.fixBrokenYearInDate('0001-02-29T09:00', now), '2026-02-28T09:00');
+  eq('空值', ctx.fixBrokenYearInDate('', now), '');
+  eq('非字符串', ctx.fixBrokenYearInDate(null, now), null);
+  check('无年份不变', ctx.fixBrokenYearInDate('12-23 10:00', now) === '12-23 10:00', '');
+}
+if (hasFn('repairBrokenDates')) {
+  const now = new Date();
+  const y = now.getFullYear();
+  const data = {
+    tempItems: [{ id: 'a', date: '0001-12-23T10:00' }, { id: 'b', date: '2026-12-23T10:00' }],
+    deliveryItems: [{ id: 'd', date: '0001-12-01T09:00', processStartDate: '0001-12-02T10:00' }],
+    tasks: [{ id: 't', delayRecords: [{ date: '0001-12-05T10:00' }], versions: [{ date: '0001-12-06T10:00' }], pauseRecords: [{ pausedAt: '0001-12-07T10:00' }] }]
+  };
+  const n = ctx.repairBrokenDates(data);
+  eq('修复条数', n, 6);
+  check('预期事项日期修复为当前年', data.tempItems[0].date === y + '-12-23T10:00', data.tempItems[0].date);
+  eq('正常日期不动', data.tempItems[1].date, '2026-12-23T10:00');
+  check('交付件日期修复', data.deliveryItems[0].date === y + '-12-01T09:00' && data.deliveryItems[0].processStartDate === y + '-12-02T10:00', data.deliveryItems[0]);
+  check('延期记录修复', data.tasks[0].delayRecords[0].date === y + '-12-05T10:00', data.tasks[0].delayRecords[0].date);
+  check('版本记录修复', data.tasks[0].versions[0].date === y + '-12-06T10:00', data.tasks[0].versions[0].date);
+  check('暂停记录修复', data.tasks[0].pauseRecords[0].pausedAt === y + '-12-07T10:00', data.tasks[0].pauseRecords[0].pausedAt);
+}
+
+// ---------- 延期记录翻页与按日期分组 ----------
+if (hasFn('getDelayPageSize')) {
+  const ls = ctx.localStorage;
+  ls.setItem('tm-delay-page-size', '50'); eq('每页 50 条', ctx.getDelayPageSize(), 50);
+  ls.setItem('tm-delay-page-size', '100'); eq('每页 100 条', ctx.getDelayPageSize(), 100);
+  ls.setItem('tm-delay-page-size', '20'); eq('每页 20 条', ctx.getDelayPageSize(), 20);
+  ls.setItem('tm-delay-page-size', '30'); eq('非法值回退 20', ctx.getDelayPageSize(), 20);
+  ls.removeItem('tm-delay-page-size');
+}
+if (hasFn('delayDateGroupLabel')) {
+  const today = '2026-12-23';
+  eq('预期事项→预期', ctx.delayDateGroupLabel({ status: 'planned', date: '2026-12-23T10:00' }, today), '预期');
+  eq('预期交付件→预期', ctx.delayDateGroupLabel({ _src: 'delivery', status: 'planned', date: '2026-12-01T10:00' }, today), '预期');
+  eq('今天→今日', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-23T17:07' }, today), '今日');
+  eq('1 天前→7天内', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-22T16:30' }, today), '7天内');
+  eq('7 天前→7天内（含）', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-16T10:00' }, today), '7天内');
+  eq('8 天前→7天之前', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-15T10:00' }, today), '7天之前');
+  eq('未来日期→未来', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-25T10:00' }, today), '未来');
+  eq('交付件按开始处理日期分组', ctx.delayDateGroupLabel({ _src: 'delivery', status: 'done', date: '2026-12-01T10:00', processStartDate: '2026-12-22T10:00' }, today), '7天内');
+  eq('空日期→7天之前', ctx.delayDateGroupLabel({ status: 'done', date: '' }, today), '7天之前');
+}
+
 // ---------- 结果 ----------
 async function runAsyncTests() {
   if (hasFn('saveTaskVersion')) {

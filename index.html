@@ -362,6 +362,11 @@ tr.task-row-flash > td { animation: taskRowFlash 1.6s ease; }
 .expand-link { display: inline-block; color: var(--primary); font-size: 12px; cursor: pointer; margin-left: 4px; user-select: none; }
 .expand-link:hover { text-decoration: underline; }
 .affected-hidden { }
+/* 延期记录按日期分组：开关 + 组间分界行 */
+.delay-group-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; color: var(--text); background: var(--bg-white); cursor: pointer; user-select: none; white-space: nowrap; }
+.delay-group-toggle:hover { border-color: var(--primary); color: var(--primary); }
+tr.date-group-row > td { background: #eef2f7; color: #475569; font-size: 12px; font-weight: 600; padding: 7px 10px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); letter-spacing: .5px; }
+tr.date-group-row:hover > td { background: #eef2f7; }
 
 .checkbox-group { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
 .checkbox-group label { display: flex; align-items: center; gap: 6px; padding: 4px 0; cursor: pointer; font-size: 13px; }
@@ -655,6 +660,10 @@ try {
           <option value="delivery">交付件更新</option>
         </select>
       </div>
+      <label class="delay-group-toggle" title="勾选后按「预期 / 今日 / 7天内 / 7天之前」分组显示，组间加日期分界行">
+        <input type="checkbox" id="delayGroupByDate" onchange="onDelayGroupToggle()" style="cursor:pointer; margin:0;">
+        按日期分组
+      </label>
       <div style="display:flex; gap:8px; margin-left:auto;">
         <button class="btn btn-primary" onclick="showTempForm()">+ 新建临时事项</button>
         <button class="btn btn-primary" onclick="showDeliveryForm()">+ 新建交付件更新</button>
@@ -673,6 +682,8 @@ try {
         <select id="delayPageSize" onchange="onDelayPageSizeChange()" style="padding:6px 8px; border:1px solid var(--border); border-radius:6px; font-size:13px; outline:none;">
           <option value="10">10 条/页</option>
           <option value="20">20 条/页</option>
+          <option value="50">50 条/页</option>
+          <option value="100">100 条/页</option>
         </select>
       </div>
     </div>
@@ -987,6 +998,8 @@ function loadData() {
       t.versions.forEach(v => { if (typeof v.unplanned !== 'boolean') v.unplanned = t.unplanned === true; });
       if (!t.currentVersion) t.currentVersion = 'R0';
     });
+    // 年份异常（如 0001-12-23T10:00）的历史脏数据自动修复为当前年份，避免日期显示/编辑成 0001 年
+    _brokenDateRepairCount = repairBrokenDates(data);
     return data;
   } catch (e) {
     // 解析失败：保留损坏原文（备份到独立键，不覆盖主键），并提示用户；不会悄悄把空数据写回
@@ -1174,6 +1187,48 @@ function toDT(v) {
   if (!v) return '';
   if (v.length === 10) return v + 'T00:00';
   return v;
+}
+
+// 异常年份修复：表单/历史数据里偶发的 0001-12-23T10:00（年份丢失）→ 当前年份，保留月日时分
+function fixBrokenYearInDate(v, now) {
+  if (typeof v !== 'string') return v;
+  var m = v.match(/^(\d{4})(-\d{1,2}-\d{1,2}.*)$/);
+  if (!m) return v;
+  var y = parseInt(m[1], 10);
+  if (y >= 1900) return v;
+  var cur = (now instanceof Date ? now : new Date()).getFullYear();
+  var rest = m[2];
+  // 闰日兜底：当前年份没有 2 月 29 日时退到 2 月 28 日
+  var dm = rest.match(/^-(\d{1,2})-(\d{1,2})/);
+  if (dm) {
+    var mo = parseInt(dm[1], 10), dd = parseInt(dm[2], 10);
+    if (mo >= 1 && mo <= 12) {
+      var maxD = new Date(cur, mo, 0).getDate();
+      if (dd > maxD) rest = rest.replace(/^-(\d{1,2})-(\d{1,2})/, '-' + dm[1] + '-' + maxD);
+    }
+  }
+  return cur + rest;
+}
+
+// 修复数据里年份丢失的日期（预期事项、交付件、延期/版本/暂停记录），返回修复条数
+let _brokenDateRepairCount = 0;
+function repairBrokenDates(data) {
+  if (!data) return 0;
+  var n = 0, now = new Date();
+  var fix = function (obj, key) {
+    if (obj && typeof obj[key] === 'string') {
+      var v = fixBrokenYearInDate(obj[key], now);
+      if (v !== obj[key]) { obj[key] = v; n++; }
+    }
+  };
+  (data.tempItems || []).forEach(function (it) { fix(it, 'date'); fix(it, 'createdAt'); });
+  (data.deliveryItems || []).forEach(function (d) { fix(d, 'date'); fix(d, 'deliveryDate'); fix(d, 'processStartDate'); });
+  (data.tasks || []).forEach(function (t) {
+    (t.delayRecords || []).forEach(function (r) { fix(r, 'date'); fix(r, 'deliveryDate'); fix(r, 'processStartDate'); fix(r, 'newEndDate'); });
+    (t.versions || []).forEach(function (v) { fix(v, 'date'); });
+    (t.pauseRecords || []).forEach(function (p) { fix(p, 'pausedAt'); fix(p, 'resumedAt'); });
+  });
+  return n;
 }
 
 // Extract YYYY-MM-DD portion (for range comparison)
@@ -5033,7 +5088,7 @@ try {
   let status = statusSel ? statusSel.value : 'done';
   // 新建预期事件不渲染日期/工时栏，取值需容错
   const dateEl = document.getElementById('mTempDate');
-  const date = dateEl ? dateEl.value : '';
+  const date = fixBrokenYearInDate(dateEl ? dateEl.value : '');
   const durEl = document.getElementById('mTempDuration');
   const durationValue = durEl ? (parseFloat(durEl.value) || 0) : 0;
   const unitEl = document.getElementById('mTempDurationUnit');
@@ -5873,9 +5928,9 @@ try {
   const statusSel = document.getElementById('mDeliveryStatus');
   let status = statusSel ? statusSel.value : 'done';
   const dDateEl = document.getElementById('mDeliveryDate');
-  const deliveryDate = dDateEl ? dDateEl.value : '';
+  let deliveryDate = fixBrokenYearInDate(dDateEl ? dDateEl.value : '');
   const psDateEl = document.getElementById('mDeliveryProcessStartDate');
-  const processStartDate = psDateEl ? psDateEl.value : '';
+  let processStartDate = fixBrokenYearInDate(psDateEl ? psDateEl.value : '');
   const procEl = document.getElementById('mDeliveryProcess');
   const processValue = procEl ? (parseFloat(procEl.value) || 0) : 0;
   const unitEl = document.getElementById('mDeliveryProcessUnit');
@@ -6200,11 +6255,12 @@ function deleteDeliveryAttachmentById(deliveryId, filename) {
 // ====== Unified Delay Items (临时事项 + 交付件更新) ======
 const DELAY_PAGE_SIZE_KEY = 'tm-delay-page-size';
 const DELAY_PAGE_KEY = 'tm-delay-page';
+const DELAY_GROUP_BY_DATE_KEY = 'tm-delay-group-by-date';
 let _delayCurrentPage = 1;
 
 function getDelayPageSize() {
   const v = localStorage.getItem(DELAY_PAGE_SIZE_KEY);
-  if (v === '10' || v === '20') return parseInt(v, 10);
+  if (v === '10' || v === '20' || v === '50' || v === '100') return parseInt(v, 10);
   return 20;
 }
 function setDelayPageSize(size) {
@@ -6229,6 +6285,32 @@ function onDelayPageSizeChange() {
   setDelayCurrentPage(1);
   renderDelayItems();
 }
+// 「按日期分组」开关：勾选后列表按 预期 / 今日 / 7天内 / 7天之前 分组显示（记忆在本地）
+function isDelayGroupByDate() {
+  try { return localStorage.getItem(DELAY_GROUP_BY_DATE_KEY) === '1'; } catch (e) { return false; }
+}
+function onDelayGroupToggle() {
+  const chk = document.getElementById('delayGroupByDate');
+  try { localStorage.setItem(DELAY_GROUP_BY_DATE_KEY, chk && chk.checked ? '1' : '0'); } catch (e) {}
+  setDelayCurrentPage(1);
+  renderDelayItems();
+}
+// 延期记录用于排序/展示/分组的日期：交付件用统计日期（开始处理日期优先），临时事项用事项日期
+function delayItemStatDate(x) {
+  if (!x) return '';
+  return x._src === 'delivery' ? getDeliveryStatDate(x) : (x.date || '');
+}
+// 按日期分组标签：预期（预计事项置顶）/ 今日 / 7天内（最近 7 天）/ 7天之前；未来日期的非预期事项归「未来」
+function delayDateGroupLabel(item, todayStr) {
+  if (item && item.status === 'planned') return '预期';
+  const today = dOnly(todayStr || fmtDateLocal(new Date()));
+  const day = dOnly(delayItemStatDate(item));
+  if (!day) return '7天之前';
+  if (day === today) return '今日';
+  if (day > today) return '未来';
+  const ago = calendarDaysBetween(day, today);
+  return ago <= 7 ? '7天内' : '7天之前';
+}
 function changeDelayPage(page) {
   const data = loadData();
   const combined = [...data.tempItems, ...data.deliveryItems];
@@ -6246,6 +6328,7 @@ function renderDelayItems() {
   if (pageSizeSelect) pageSizeSelect.value = String(getDelayPageSize());
   const typeFilter = (document.getElementById('delayTypeFilter') || {}).value || 'all';
   const searchVal = ((document.getElementById('delaySearchInput') || {}).value || '').trim().toLowerCase();
+  const groupByDate = !!(document.getElementById('delayGroupByDate') || {}).checked;
 
   // Combine both sources, tag each with its origin
   let combined = [];
@@ -6289,7 +6372,7 @@ function renderDelayItems() {
   const plannedItems = combined.filter(isPlannedItem).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   const normalItems = combined.filter(x => !isPlannedItem(x));
   // 排序键：交付件用统计日期（有开始处理日期时以它为准），其余用原日期
-  const statSortDate = x => (x._src === 'delivery' ? getDeliveryStatDate(x) : (x.date || ''));
+  const statSortDate = delayItemStatDate;
   normalItems.sort((a, b) => {
     const dc = statSortDate(b).localeCompare(statSortDate(a));
     if (dc !== 0) return dc;
@@ -6317,7 +6400,17 @@ function renderDelayItems() {
   }
 
   let html = '<table data-zoom-skip="1"><thead><tr><th>类型</th><th>日期</th><th>记录ID</th><th>时长/处理</th><th>说明</th><th>导致延期</th><th>影响任务</th><th>附件</th><th>操作</th></tr></thead><tbody>';
+  const todayStr = fmtDateLocal(new Date());
+  let lastGroupLabel = null;
   pageItems.forEach(item => {
+    // 按日期分组：组变化时插入分界行（预期 → 今日 → 7天内 → 7天之前）
+    if (groupByDate) {
+      const gl = delayDateGroupLabel(item, todayStr);
+      if (gl !== lastGroupLabel) {
+        html += `<tr class="date-group-row"><td colspan="9">${esc(gl)}</td></tr>`;
+        lastGroupLabel = gl;
+      }
+    }
     const isDelivery = item._src === 'delivery';
     const plannedItem = item.status === 'planned';
     const typeLabel = isDelivery ? (plannedItem ? '预期交付件' : '交付件更新') : (plannedItem ? '预期事件' : '临时事项');
@@ -9547,9 +9640,16 @@ async function init() {
       cleaned = true;
     }
   });
+  // 年份丢失（如 0001-12-23）的脏数据已由 loadData 修正，落盘保存避免每次重新修复
+  if (_brokenDateRepairCount > 0) cleaned = true;
   if (cleaned) {
     saveData(data);
   }
+  // 恢复「按日期分组」开关状态
+  try {
+    const gc = document.getElementById('delayGroupByDate');
+    if (gc) gc.checked = isDelayGroupByDate();
+  } catch (e) {}
 
   // 启动时统一重算一次（修正旧版本遗留的误判：如新增版本被标为已延期、0 小时记录等）
   try { recalcAllTasksOnLoad(); } catch (e) { console.error('初始化重算失败:', e); }
