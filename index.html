@@ -308,11 +308,14 @@ tr:hover { background: var(--bg-light); }
 #delayList > table th:nth-child(2), #delayList > table td:nth-child(2) { width: 94px; }
 #delayList > table th:nth-child(3), #delayList > table td:nth-child(3) { width: 84px; }
 #delayList > table th:nth-child(4), #delayList > table td:nth-child(4) { width: 78px; }
-#delayList > table th:nth-child(5), #delayList > table td:nth-child(5) { width: 22%; }
-#delayList > table th:nth-child(6), #delayList > table td:nth-child(6) { width: 13%; }
-#delayList > table th:nth-child(7), #delayList > table td:nth-child(7) { width: 20%; }
-#delayList > table th:nth-child(8), #delayList > table td:nth-child(8) { width: 56px; }
-#delayList > table th:nth-child(9), #delayList > table td:nth-child(9) { width: 128px; }
+#delayList > table th:nth-child(5), #delayList > table td:nth-child(5) { width: 20%; }
+#delayList > table th:nth-child(6), #delayList > table td:nth-child(6) { width: 12%; }
+#delayList > table th:nth-child(7), #delayList > table td:nth-child(7) { width: 18%; }
+#delayList > table th:nth-child(8), #delayList > table td:nth-child(8) { width: 52px; white-space: nowrap; text-align: center; }
+/* 操作列：详情/编辑/删除固定一行，列宽按按钮内容留足（不换行、不挤压） */
+#delayList > table th:nth-child(9), #delayList > table td:nth-child(9) { width: 170px; white-space: nowrap; }
+.delay-actions { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; }
+.delay-actions .btn { flex: 0 0 auto; }
 .empty-state { text-align: center; padding: 40px; color: var(--text-muted); }
 .empty-state p { margin-bottom: 12px; }
 
@@ -6502,9 +6505,11 @@ function renderDelayItems() {
       <td style="max-width:300px;">${affectedCell}</td>
       <td>${attachCell}</td>
       <td>
-        <button class="btn btn-outline btn-sm" onclick="${detailFn}">详情</button>
-        <button class="btn btn-outline btn-sm" onclick="${editFn}">编辑</button>
-        <button class="btn btn-danger btn-sm" onclick="${delFn}">删除</button>
+        <div class="delay-actions">
+          <button class="btn btn-outline btn-sm" onclick="${detailFn}">详情</button>
+          <button class="btn btn-outline btn-sm" onclick="${editFn}">编辑</button>
+          <button class="btn btn-danger btn-sm" onclick="${delFn}">删除</button>
+        </div>
       </td>
     </tr>`;
   });
