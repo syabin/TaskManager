@@ -337,6 +337,117 @@ if (hasFn('versionAttachmentsHtml')) {
   eq('无附件返回空', ctx.versionAttachmentsHtml(data, task, { version: 'R0' }), '');
 }
 
+// ---------- 会议邀请 OCR：主题识别（黑体字优先） ----------
+if (hasFn('splitOcrClusters')) {
+  const cl = ctx.splitOcrClusters([
+    { text: '【重要】', x0: 100, y0: 56, x1: 160, y1: 90, conf: 93 },
+    { text: '订单审核', x0: 165, y0: 56, x1: 320, y1: 90, conf: 90 },
+    { text: '待开始', x0: 1200, y0: 60, x1: 1300, y1: 88, conf: 80 },
+  ]);
+  eq('大间隔切成 2 个片段', cl.length, 2);
+  eq('片段1 文本合并', cl[0].text, '【重要】订单审核');
+  eq('片段2 文本', cl[1].text, '待开始');
+  check('片段置信度取均值', Math.abs(cl[0].conf - 91.5) < 1e-9, cl[0].conf);
+  eq('空输入', ctx.splitOcrClusters([]).length, 0);
+}
+
+if (hasFn('buildOcrLineHints')) {
+  const hints = ctx.buildOcrLineHints({
+    blocks: [{ paragraphs: [{ lines: [
+      { text: '【重要】订单变更流程审核 待开始', confidence: 80, words: [
+        { text: '【重要】订单变更流程审核', bbox: { x0: 100, y0: 56, x1: 330, y1: 90 }, confidence: 90 },
+        { text: '待开始', bbox: { x0: 1200, y0: 60, x1: 1300, y1: 88 }, confidence: 70 },
+      ] },
+    ] }] }],
+  });
+  eq('行数', hints.length, 1);
+  eq('主片段取字符最多的', hints[0].mainCluster.text, '【重要】订单变更流程审核');
+  eq('行文本保留', hints[0].text, '【重要】订单变更流程审核 待开始');
+}
+
+if (hasFn('isMeetingDateTimeLine')) {
+  check('日期时间行', ctx.isMeetingDateTimeLine('12月23日 周三 16:00 - 16:30'), '');
+  check('纯时间段行', ctx.isMeetingDateTimeLine('09.30-10.30'), '');
+  check('标题不是日期时间行', !ctx.isMeetingDateTimeLine('【重要】订单变更流程审核'), '');
+  check('带年份点号的标题不误判', !ctx.isMeetingDateTimeLine('2026.11 版本规划'), '');
+}
+
+if (hasFn('isMeetingTitleLine')) {
+  check('标题候选', ctx.isMeetingTitleLine('【重要】订单变更流程审核'), '');
+  check('字段行排除', !ctx.isMeetingTitleLine('发起人 黄星'), '');
+  check('参会人行排除', !ctx.isMeetingTitleLine('参会人 张三、李四、王五'), '');
+  check('按钮栏排除', !ctx.isMeetingTitleLine('添加同事/客户'), '');
+  check('头像昵称栏排除', !ctx.isMeetingTitleLine('黄星的会议邀请 15:41'), '');
+  check('今天排除', !ctx.isMeetingTitleLine('今天'), '');
+  check('状态词排除', !ctx.isMeetingTitleLine('待开始'), '');
+  check('过短排除', !ctx.isMeetingTitleLine('好'), '');
+}
+
+if (hasFn('chooseMeetingTopic')) {
+  const base = [
+    { text: '今天“| 败 疙的sixig请 154', conf: 23, ink: 0.19 },
+    { text: '【重要】订单变更流程审核 待开始 .…', conf: 80, ink: 0.32 },
+    { text: '12月23日 周三 16:00 - 16:30', conf: 88, ink: 0.13 },
+    { text: '发起人 黄星', conf: 58, ink: 0.12 },
+    { text: '参会人 张三、李四', conf: 65, ink: 0.11 },
+    { text: '地点 403会议室', conf: 79, ink: 0.10 },
+    { text: '添加同事/客户 转发 复制链接', conf: 34, ink: 0.16 },
+  ];
+  eq('黑体字标题（带状态后缀被去掉）', ctx.chooseMeetingTopic(base), '【重要】订单变更流程审核');
+  // 没有像素数据（ink 缺省）：紧挨时间行上方
+  const noInk = base.map(l => ({ text: l.text, conf: l.conf }));
+  eq('无着墨率时取时间行上一行', ctx.chooseMeetingTopic(noInk), '【重要】订单变更流程审核');
+  // 黑体字在非相邻行也能凭着墨率胜出
+  const boldNotAdjacent = [
+    { text: '今天 15:41', conf: 90, ink: 0.12 },
+    { text: '订单变更流程审核', conf: 90, ink: 0.34 },
+    { text: '发起人 黄星', conf: 90, ink: 0.11 },
+    { text: '12月23日 周三 16:00 - 16:30', conf: 90, ink: 0.13 },
+  ];
+  eq('着墨率最高者胜出', ctx.chooseMeetingTopic(boldNotAdjacent), '订单变更流程审核');
+  // 时间行在标题上方
+  eq('时间行下方的标题', ctx.chooseMeetingTopic([
+    { text: '12月23日 周三 16:00 - 16:30', conf: 90, ink: 0.13 },
+    { text: '项目周会', conf: 90, ink: 0.30 },
+  ]), '项目周会');
+  // 前缀行优先
+  eq('会议主题前缀', ctx.chooseMeetingTopic([{ text: '会议主题：订单评审', conf: 90, ink: 0.2 }]), '订单评审');
+  // 全部是噪声行 → 空
+  eq('无候选返回空', ctx.chooseMeetingTopic([{ text: '发起人 黄星', conf: 90, ink: 0.1 }, { text: '地点 403会议室', conf: 90, ink: 0.1 }]), '');
+}
+
+if (hasFn('pickTopicFromPlainLines')) {
+  eq('紧挨时间行上方', ctx.pickTopicFromPlainLines([
+    '今天“| 败 疙的sixig请 154', '【重要】订单变更流程审核', '12月23日 周三 16:00 - 16:30', '发起人 黄星', '地点 403会议室',
+  ]), '【重要】订单变更流程审核');
+  eq('跳过字段行', ctx.pickTopicFromPlainLines(['项目周会', '发起人 张三', '12月1日 14:00 - 15:00']), '项目周会');
+  eq('前缀行', ctx.pickTopicFromPlainLines(['会议主题：订单评审', '10月8日 9:00-10:00']), '订单评审');
+  eq('无候选返回空', ctx.pickTopicFromPlainLines(['发起人 张三', '地点 403会议室']), '');
+}
+
+if (hasFn('parseMeetingInviteText')) {
+  const raw = [
+    '今天“| 败 疙的sixig请 154', '【重要】订单变更流程审核', '12月23日 周三 16:00 - 16:30',
+    '发起人 黄星', '参会人 张三、李四', '地点 403会议室', '添加同事/客户 转发 复制链接',
+  ].join('\n');
+  const plain = ctx.parseMeetingInviteText(raw);
+  eq('纯文本也能取到标题', plain.topic, '【重要】订单变更流程审核');
+  eq('开始时间', plain.start, '16:00');
+  eq('结束时间', plain.end, '16:30');
+  eq('时长', plain.durationHours, 0.5);
+  eq('发起人', plain.organizer, '黄星');
+  eq('地点不跨行抓取按钮栏', plain.room, '403会议室');
+  const withHints = ctx.parseMeetingInviteText(raw, [
+    { text: '今天“| 败 疙的sixig请 154', conf: 23, ink: 0.19 },
+    { text: '【重要】订单变更流程审核 待开始 .…', conf: 80, ink: 0.32 },
+    { text: '12月23日 周三 16:00 - 16:30', conf: 88, ink: 0.13 },
+    { text: '发起人 黄星', conf: 58, ink: 0.12 },
+    { text: '地点 403会议室', conf: 79, ink: 0.10 },
+  ]);
+  eq('带行结构时取黑体字标题', withHints.topic, '【重要】订单变更流程审核');
+  eq('带行结构时地点', withHints.room, '403会议室');
+}
+
 // ---------- 结果 ----------
 async function runAsyncTests() {
   if (hasFn('saveTaskVersion')) {

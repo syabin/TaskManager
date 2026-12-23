@@ -4454,12 +4454,129 @@ async function ocrImageToText(file) {
       langPath: 'https://tessdata.projectnaptha.com/4.0.0', // 仅占位，fetch 已被引导脚本重定向到内嵌语言包
       corePath: coreUrl
     });
-    var res = await worker.recognize(file);
-    return (res && res.data && res.data.text) || '';
+    var res = await worker.recognize(file, {}, { blocks: true, text: true });
+    var data = (res && res.data) || {};
+    var lines = [];
+    try { lines = buildOcrLineHints(data); } catch (e) {}
+    try { await annotateOcrLineInk(file, lines); } catch (e) {}
+    return { text: data.text || '', lines: lines };
   } finally {
     if (worker) { try { await worker.terminate(); } catch (e) {} }
     [bootUrl, coreUrl, workerUrl, langUrl].forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
   }
+}
+
+// ---- OCR 行结构（片段 / 着墨率）：用于找出「黑体字」标题 ----
+
+// 同一行内按横向大间隔切成若干视觉片段（标题与右侧「待开始」状态、底部按钮栏等会被切开）
+function splitOcrClusters(words) {
+  if (!words || !words.length) return [];
+  var hs = [];
+  words.forEach(function (w) { var h = (w.y1 || 0) - (w.y0 || 0); if (h > 0) hs.push(h); });
+  hs.sort(function (a, b) { return a - b; });
+  var med = hs.length ? hs[Math.floor(hs.length / 2)] : 16;
+  var gapLimit = Math.max(med, 8) * 1.6;
+  var clusters = [];
+  words.forEach(function (w) {
+    var c = clusters[clusters.length - 1];
+    if (c && (w.x0 - c.x1) <= gapLimit) {
+      c.text += (w.text || '');
+      c.x0 = Math.min(c.x0, w.x0); c.x1 = Math.max(c.x1, w.x1);
+      c.y0 = Math.min(c.y0, w.y0); c.y1 = Math.max(c.y1, w.y1);
+      if (w.conf != null) { c._sum += w.conf; c._n++; }
+    } else {
+      clusters.push({ text: (w.text || ''), x0: w.x0, x1: w.x1, y0: w.y0, y1: w.y1, _sum: w.conf || 0, _n: w.conf != null ? 1 : 0 });
+    }
+  });
+  clusters.forEach(function (c) {
+    c.conf = c._n ? c._sum / c._n : null;
+    delete c._sum; delete c._n;
+  });
+  return clusters;
+}
+
+// 把 tesseract 结果按行整理：每行取「主片段」（字符最多，并列取最左）作为内容主体
+function buildOcrLineHints(ocrData) {
+  var src = [];
+  if (ocrData && Array.isArray(ocrData.blocks) && ocrData.blocks.length) {
+    ocrData.blocks.forEach(function (b) {
+      (b.paragraphs || []).forEach(function (p) {
+        (p.lines || []).forEach(function (l) { src.push(l); });
+      });
+    });
+  } else if (ocrData && Array.isArray(ocrData.lines)) {
+    src = ocrData.lines;
+  }
+  var out = [];
+  src.forEach(function (l) {
+    var text = String((l && l.text) || '').replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    var words = ((l && l.words) || []).map(function (w) {
+      var b = (w && w.bbox) || {};
+      return { text: (w && w.text) || '', x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, conf: typeof (w && w.confidence) === 'number' ? w.confidence : null };
+    }).filter(function (w) { return isFinite(w.x0) && isFinite(w.x1) && isFinite(w.y0) && isFinite(w.y1); });
+    var clusters = splitOcrClusters(words);
+    var main = null;
+    clusters.forEach(function (c) {
+      if (!main || c.text.length > main.text.length || (c.text.length === main.text.length && c.x0 < main.x0)) main = c;
+    });
+    out.push({ text: text, conf: (l && typeof l.confidence === 'number') ? l.confidence : null, clusters: clusters, mainCluster: main });
+  });
+  return out;
+}
+
+// 解码图片像素（过大时等比缩小），供着墨率计算
+function decodeImageToPixels(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var w0 = img.naturalWidth || img.width || 1, h0 = img.naturalHeight || img.height || 1;
+        var scale = Math.min(1, 1400 / Math.max(w0, h0, 1));
+        var cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w0 * scale));
+        cv.height = Math.max(1, Math.round(h0 * scale));
+        var g = cv.getContext('2d');
+        g.drawImage(img, 0, 0, cv.width, cv.height);
+        var d = g.getImageData(0, 0, cv.width, cv.height);
+        resolve({ width: cv.width, height: cv.height, sx: cv.width / w0, sy: cv.height / h0, data: d.data });
+      } catch (e) { reject(e); }
+      try { URL.revokeObjectURL(url); } catch (e) {}
+    };
+    img.onerror = function () { try { URL.revokeObjectURL(url); } catch (e) {} reject(new Error('图片解码失败')); };
+    img.src = url;
+  });
+}
+
+// 计算每行主片段的「着墨率」= 与背景亮度差 >= 45 的像素占比。
+// 黑体/加粗字笔画更粗，着墨率明显高于正文与灰色辅助文字；背景取全图亮度中位数，深色主题下同样适用。
+async function annotateOcrLineInk(file, lines) {
+  if (!lines || !lines.length) return;
+  var px = await decodeImageToPixels(file);
+  var w = px.width, h = px.height, d = px.data;
+  var step = Math.max(1, Math.floor(Math.max(w, h) / 160));
+  var samples = [];
+  for (var sy = 0; sy < h; sy += step) for (var sx = 0; sx < w; sx += step) {
+    var k0 = (sy * w + sx) * 4;
+    samples.push(0.299 * d[k0] + 0.587 * d[k0 + 1] + 0.114 * d[k0 + 2]);
+  }
+  samples.sort(function (a, b) { return a - b; });
+  var bg = samples.length ? samples[Math.floor(samples.length / 2)] : 255;
+  lines.forEach(function (ln) {
+    var c = ln && ln.mainCluster;
+    if (!c) return;
+    var x0 = Math.max(0, Math.floor(c.x0 * px.sx)), x1 = Math.min(w, Math.ceil(c.x1 * px.sx));
+    var y0 = Math.max(0, Math.floor(c.y0 * px.sy)), y1 = Math.min(h, Math.ceil(c.y1 * px.sy));
+    var total = 0, ink = 0;
+    for (var y = y0; y < y1; y++) for (var x = x0; x < x1; x++) {
+      var k = (y * w + x) * 4;
+      var l = 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2];
+      total++;
+      if (Math.abs(l - bg) >= 45) ink++;
+    }
+    ln.ink = total > 0 ? ink / total : 0;
+  });
 }
 
 // OCR 归一化：中文逐字识别会在汉字之间插入空格（"现场 料 堵 粉" → "现场料堵粉"）
@@ -4505,8 +4622,92 @@ function extractTimePoints(text) {
   return res;
 }
 
+// 像「日期 / 时间段」的行（会议邀请里主题下方那行）
+function isMeetingDateTimeLine(text) {
+  var t = String(text || '');
+  if (/(?:^|[^\d])\d{1,2}\s*[月\/.\-]\s*\d{1,2}\s*[日号]?/.test(t)) return true;
+  if (/(?:^|[^\d])\d{1,2}\s*[:：.、]\s*\d{2}\s*[-–—﹣－~～至到]\s*\d{1,2}/.test(t)) return true;
+  if (/(?:^|[^\d])\d{1,2}\s*[点時时]\s*\d{0,2}\s*[-–—﹣－~～至到]\s*\d{1,2}/.test(t)) return true;
+  return false;
+}
+
+// 会议标题/事项候选行：排除字段行、按钮栏、状态栏、日期时间行与头像昵称栏
+function isMeetingTitleLine(text) {
+  var t = normalizeOcrText(String(text || '')).replace(/\n+/g, ' ').trim();
+  if (t.length < 3) return false;
+  if (/^(发起人|发起者|组织者|主持人|参会人|参会人员|参与人|地点|会议室|会议地点|会议时间|时间|日期|会议号|会议号码|入会密码|备注|抄送|主办方|协办方|日程|全天|重复|提醒|今天|昨天|明天|前天)/.test(t)) return false;
+  if (/^(待开始|进行中|已结束|已取消|未开始|已过期|已接受|未接受)$/.test(t)) return false;
+  if (/(进入会议|加入会议|添加同事|复制链接|发起群聊|会议详情|已参会|未参会)/.test(t)) return false;
+  if (/会议邀请/.test(t)) return false;
+  if (isMeetingDateTimeLine(t)) return false;
+  if (/^[\d\s:：.、;；·\-–—~～]+$/.test(t)) return false;
+  return true;
+}
+
+// 从 OCR 行结构中选主题（事项）：优先取黑体字——着墨率最高的候选行，紧挨日期时间行的行加权。
+// lines: [{ text, conf, ink }]（ink 可缺省：无像素数据时退化为位置 + 置信度）
+function chooseMeetingTopic(lines) {
+  if (!lines || !lines.length) return '';
+  var norm = [];
+  lines.forEach(function (l) {
+    var t = normalizeOcrText(String((l && l.text) || '')).replace(/\n+/g, ' ').trim();
+    if (!t) return;
+    norm.push({ text: t, conf: (l && typeof l.conf === 'number') ? l.conf : null, ink: (l && typeof l.ink === 'number') ? l.ink : null });
+  });
+  if (!norm.length) return '';
+  // 带「会议主题：xxx」前缀的行直接取前缀后的内容
+  for (var k = 0; k < norm.length; k++) {
+    var tm = norm[k].text.match(/^(?:会议主题|会议邀请|会议|主题)\s*[：:]\s*(.+)$/);
+    if (tm) return cleanOcrTopic(tm[1]);
+  }
+  var dtIdx = -1;
+  for (var i = 0; i < norm.length; i++) { if (isMeetingDateTimeLine(norm[i].text)) { dtIdx = i; break; } }
+  var cands = [];
+  for (var j = 0; j < norm.length; j++) {
+    if (j === dtIdx) continue;
+    if (!isMeetingTitleLine(norm[j].text)) continue;
+    cands.push({ i: j, text: norm[j].text, ink: norm[j].ink, conf: norm[j].conf });
+  }
+  if (!cands.length) return '';
+  // 低置信度的行多是头像/昵称栏的乱码；只要还有正常候选就淘汰它们
+  var ok = cands.filter(function (c) { return c.conf === null || c.conf >= 45; });
+  if (ok.length) cands = ok;
+  var hasInk = cands.some(function (c) { return c.ink !== null; });
+  var best = null, bestScore = -Infinity;
+  cands.forEach(function (c) {
+    var score = 0;
+    if (c.i === dtIdx - 1) score += 0.06;          // 标题通常在时间行上一行
+    else if (c.i === dtIdx + 1) score += 0.03;     // 少数版式在下一行
+    if (hasInk) score += (c.ink || 0) + (c.conf !== null ? (c.conf / 100) * 0.01 : 0);
+    else score += -c.i * 0.001 + (c.conf !== null ? (c.conf / 100) * 0.01 : 0);
+    if (score > bestScore) { bestScore = score; best = c; }
+  });
+  return best ? cleanOcrTopic(best.text) : '';
+}
+
+// 纯文本兜底：没有行框/像素信息时，按「紧挨日期时间行上方 → 下方 → 全篇首个候选」找标题
+function pickTopicFromPlainLines(lines) {
+  if (!lines || !lines.length) return '';
+  for (var k = 0; k < lines.length; k++) {
+    var tm = String(lines[k]).match(/^(?:会议主题|会议邀请|会议|主题)\s*[：:]\s*(.+)$/);
+    if (tm) return tm[1];
+  }
+  var dtIdx = -1;
+  for (var i = 0; i < lines.length; i++) { if (isMeetingDateTimeLine(lines[i])) { dtIdx = i; break; } }
+  var p, q;
+  if (dtIdx > 0) {
+    for (p = dtIdx - 1; p >= 0; p--) { if (isMeetingTitleLine(lines[p])) return lines[p]; }
+  }
+  if (dtIdx >= 0) {
+    for (q = dtIdx + 1; q < lines.length && q <= dtIdx + 2; q++) { if (isMeetingTitleLine(lines[q])) return lines[q]; }
+  }
+  for (var j = 0; j < lines.length; j++) { if (isMeetingTitleLine(lines[j])) return lines[j]; }
+  return '';
+}
+
 // 解析会议邀请文本 → 主题 / 日期 / 开始 / 结束 / 时长（小时）
-function parseMeetingInviteText(raw) {
+// lineHints：OCR 行结构（含着墨率），用于认「黑体字」主题；不传时走纯文本规则
+function parseMeetingInviteText(raw, lineHints) {
   var text = normalizeOcrText(raw);
   var lines = text.split('\n').map(function (l) { return l.trim(); }).filter(function (l) { return l; });
   var res = { topic: '', date: '', start: '', end: '', durationHours: 0, organizer: '', room: '' };
@@ -4580,40 +4781,31 @@ function parseMeetingInviteText(raw) {
   }
 
   // 发起人 / 会议室
-  var orgM = text.match(/发起人[：:\s]*([^\n]{0,20})/);
+  // 注意只用空格/制表符，不用 \s：\s 会跨过换行，把下一行（按钮栏等）误抓成地点
+  var orgM = text.match(/(?:发起人|发起者|组织者|主持人)[：: \t]*([^\n]{1,24})/);
   if (orgM) res.organizer = orgM[1].replace(/\s+/g, ' ').trim();
-  var roomM = text.match(/会议室[：:\s]*([^\n]{0,40})/);
+  var roomM = text.match(/(?:会议室|会议地点|地点)[：: \t]*([^\n]{1,40})/);
   if (roomM) res.room = roomM[1].replace(/\s+/g, ' ').trim();
 
-  // 主题：日期时间行之前、最靠前且像标题的一行
-  var dtLineIdx = -1;
-  for (var i = 0; i < lines.length; i++) {
-    if (/\d{1,2}\s*[月\/.\-]\s*\d{1,2}\s*[日号]?/.test(lines[i]) || new RegExp('\\d{1,2}\\s*' + sep + '\\s*\\d{1,2}').test(lines[i])) { dtLineIdx = i; break; }
+  // 主题：优先按 OCR 行结构挑「黑体字」标题（着墨率最高），再退化为纯文本规则
+  var topic = '';
+  if (lineHints && lineHints.length) {
+    try { topic = chooseMeetingTopic(lineHints); } catch (e) { topic = ''; }
   }
-  var limit = dtLineIdx === -1 ? lines.length : dtLineIdx;
-  for (var j = 0; j < limit; j++) {
-    var l = lines[j];
-    if (!l || l.length < 3) continue;
-    // 「会议主题：xxx」这类带前缀的行：剥掉前缀当主题
-    var tm = l.match(/^(?:会议主题|会议邀请|会议|主题)\s*[：:]\s*(.+)$/);
-    if (tm) { res.topic = tm[1]; break; }
-    if (/^(发起人|参会人|会议室|复制链接|进入会议|转发|添加同事|已参会|未参会)/.test(l)) continue;
-    if (/^\d{1,2}[:：.、;；·]?\d{0,2}/.test(l) && /^[\d\s:：.、;；·-]+$/.test(l)) continue;
-    res.topic = l;
-    break;
-  }
-  if (!res.topic && lines.length) res.topic = lines[0];
-  res.topic = cleanOcrTopic(res.topic);
+  if (!topic) topic = pickTopicFromPlainLines(lines);
+  res.topic = cleanOcrTopic(topic);
   return res;
 }
 
-// 清洗主题：去掉 OCR 噪音（尾部乱码、引号残留、「外部/内部」等角标）
+// 清洗主题：去掉 OCR 噪音（尾部乱码、引号残留、「外部/内部」等角标、右侧状态标签）
 function cleanOcrTopic(s) {
   var t = String(s || '').trim();
+  // 去掉右侧状态标签（行片段没切干净时可能残留：待开始 / 进行中 / 已结束…）
+  t = t.replace(/\s*(待开始|进行中|已结束|已取消|未开始|已过期|已接受|未接受)\s*[.…·。]*$/, '');
   // 去掉形如「 ¿s」「 ¿」的孤立乱码尾巴（1~2 个非中文小写字母 + 倒问号）
   t = t.replace(/\s*[¿¡]{0,2}[a-zA-Z]{1,2}$/, '');
   // 去掉行尾连续的符号类噪音（引号、书名号、标点等）
-  t = t.replace(/[“”"'‘’`´《》【】()（）\[\]{}<>·・、，。；：!！?？~～\-\|/\\*#@$%^&+=_]+$/, '');
+  t = t.replace(/[“”"'‘’`´《》【】()（）\[\]{}<>·・、，。；：!！?？~～\-\|/\\*#@$%^&+=_…]+$/, '');
   // 去掉角标词（外部/内部/公开/私密）
   t = t.replace(/\s*(外部|内部|公开|私密|机密)$/, '');
   return t.trim();
@@ -4669,14 +4861,16 @@ async function runMeetingOcr(file, loadingMsg) {
   _ocrRunning = true;
   showToast(loadingMsg);
   try {
-    var text = '';
+    var text = '', lineHints = null;
     try {
-      text = await ocrImageToText(file);
+      var ocr = await ocrImageToText(file);
+      if (ocr && typeof ocr === 'object') { text = ocr.text || ''; lineHints = ocr.lines || null; }
+      else text = String(ocr || '');
     } catch (e) {
       showToast('识别失败：' + (e && e.message ? e.message : '未知错误'), 'error');
       return;
     }
-    var info = parseMeetingInviteText(text);
+    var info = parseMeetingInviteText(text, lineHints);
     var filled = applyMeetingInviteToForm(info);
     if (!filled.length) {
       showToast('未识别出会议信息，可手动填写（识别到的文字见控制台）', 'error');
