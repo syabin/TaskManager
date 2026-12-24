@@ -1044,7 +1044,7 @@ function saveData(data) {
     return false;
   }
   updateDataStatus();
-  // 数据变更后按最新的事项开始时间/处理时长重新分摊趋势图（首日容量取决于开始时间）
+  // 数据变更后按最新的事项开始时间/处理时长重新分摊趋势图（≤4h 记当日；>4h 首日容量取决于开始时间）
   try {
     var _hmTab = document.getElementById('tab-heatmap');
     if (_hmTab && _hmTab.classList.contains('active')) renderHeatmap();
@@ -1657,8 +1657,9 @@ function hoursToWorkingDaysOffset(hours) {
 }
 
 // 把一段工时按「首日从事件时间算到20:00、其余工作日每天8h」分摊到后续日期。
-// 首日容量 = min(8, 20 - 事件开始小时)，纯日期（无时间）按 8h；
-// 首日之后的每天按工作日 8h，跳过周末/节假日，末日取余数。
+// 规则：单条 ≤4h 一律整条记到事件当日（即使发生在傍晚也不跨天）；
+//       单条 >4h 才允许按首日容量（min(8, 20 - 事件开始小时)，纯日期按 8h）截断，余量顺延到后续工作日，
+//       首日之后的每天按工作日 8h，跳过周末/节假日，末日取余数。
 // 返回 [{ date:'YYYY-MM-DD', hours, total, part, parts }, ...]
 function spreadHoursIntoWorkdays(dateStr, hours) {
   const total = Math.max(0, Number(hours) || 0);
@@ -1666,6 +1667,8 @@ function spreadHoursIntoWorkdays(dateStr, hours) {
   const raw = String(dateStr || '');
   const day0 = dOnly(raw) || normalizeDate(raw);
   if (!day0 || !/^\d{4}-\d{2}-\d{2}$/.test(day0)) return [{ date: day0, hours: total, total, part: 1, parts: 1 }];
+  // 单条 ≤4h：不跨天，全部记到当日
+  if (total <= 4) return [{ date: day0, hours: total, total, part: 1, parts: 1 }];
 
   // 首日容量：事件时间点 → 20:00，最多 8h；无时间信息则按满 8h
   let cap = 8;
@@ -7017,7 +7020,7 @@ function collectDailyDelays(data, year, month) {
     const day = dOnly(item.date);
     if (!day) return; // 预期事件（无日期）不入图
     const hours = item.durationUnit === 'd' ? (item.durationValue || 0) * 8 : (item.durationValue || 0);
-    // 单条时长超过当日可容纳工时：首日算到 20:00，其余按工作日每天 8h 分摊到后续日期
+    // 单条事项此时长：≤4h 全记当日；>4h 才按首日（算到 20:00）与后续工作日每天 8h 分摊
     const segs = hours > 0
       ? spreadHoursIntoWorkdays(item.date, hours)
       : [{ date: day, hours: 0, total: 0, part: 1, parts: 1 }];
@@ -7065,7 +7068,7 @@ function collectDailyDelays(data, year, month) {
     const g = deliveryAgg[key];
     const day = dOnly(g.statDate);
     if (!day) return;
-    // 交付件处理时长同样按「首日到 20:00、其余工作日每天 8h」分摊
+    // 交付件处理时长：≤4h 全记统计当日；>4h 才按「首日到 20:00、其余工作日每天 8h」分摊
     const segs = g.hours > 0
       ? spreadHoursIntoWorkdays(g.statDate, g.hours)
       : [{ date: day, hours: 0, total: 0, part: 1, parts: 1 }];

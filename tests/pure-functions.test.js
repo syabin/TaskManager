@@ -141,6 +141,23 @@ if (hasFn('workingDaysBetween')) {
   eq('逆序 0', ctx.workingDaysBetween('2026-03-09', '2026-03-05'), 0);
 }
 
+if (hasFn('spreadHoursIntoWorkdays')) {
+  eq('4h 傍晚也全记当日', ctx.spreadHoursIntoWorkdays('2026-12-23T18:00', 4), [{ date: '2026-12-23', hours: 4, total: 4, part: 1, parts: 1 }]);
+  eq('3h 深夜也全记当日', ctx.spreadHoursIntoWorkdays('2026-12-23T21:00', 3), [{ date: '2026-12-23', hours: 3, total: 3, part: 1, parts: 1 }]);
+  eq('4h 纯日期记当日', ctx.spreadHoursIntoWorkdays('2026-12-23', 4), [{ date: '2026-12-23', hours: 4, total: 4, part: 1, parts: 1 }]);
+  eq('>4h 18点起 6h 截断跨次日', ctx.spreadHoursIntoWorkdays('2026-12-23T18:00', 6), [
+    { date: '2026-12-23', hours: 2, total: 6, part: 1, parts: 2 },
+    { date: '2026-12-24', hours: 4, total: 6, part: 2, parts: 2 },
+  ]);
+  eq('>4h 16点起 4.5h 截断跨次日', ctx.spreadHoursIntoWorkdays('2026-12-23T16:00', 4.5), [
+    { date: '2026-12-23', hours: 4, total: 4.5, part: 1, parts: 2 },
+    { date: '2026-12-24', hours: 0.5, total: 4.5, part: 2, parts: 2 },
+  ]);
+  if (hasFn('eventEndDate')) {
+    eq('≤4h 完成日=当日', ctx.eventEndDate('2026-12-23T18:00', 4), '2026-12-23');
+    eq('>4h 傍晚跨次日', ctx.eventEndDate('2026-12-23T18:00', 6), '2026-12-24');
+  }
+}
 // ---------- recalcTaskEndDate ----------
 if (hasFn('recalcTaskEndDate') && hasFn('addWorkingDays')) {
   function mkTask(over) {
