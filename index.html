@@ -813,20 +813,14 @@ try {
     <div class="card-header">
       <span class="card-title">数据管理</span>
     </div>
-    <div style="display:flex; gap:12px; flex-wrap:wrap;">
+    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
       <button class="btn btn-primary" onclick="exportData()">导出数据 (JSON)</button>
       <label class="btn btn-secondary" style="cursor:pointer;">
         导入数据 (JSON)
         <input type="file" accept=".json" onchange="importData(event)" style="display:none;">
       </label>
-    </div>
-    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:12px;">
-      <button class="btn btn-outline" onclick="exportExcel()">导出 Excel</button>
-      <span style="font-size:12px; color:var(--text-muted);">导出为 .xlsx，包含「待办任务 / 临时事项 / 交付件更新」三个工作表</span>
-    </div>
-    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-top:12px;">
+      <button class="btn btn-outline" onclick="exportExcel()" title="导出为 .xlsx，包含「待办任务 / 临时事项 / 交付件更新」三个工作表">导出 Excel</button>
       <button class="btn btn-outline" onclick="repairLostUnplannedLinks()" title="以任务列表的「计划外」标识为准双向核对，重建缺失的预期事项、任务关联与延期记录，不删除原有数据">🔧 核对并修复计划外数据</button>
-      <span style="font-size:12px; color:var(--text-muted);">按任务「计划外」标识核对缺少的预期事项，并找回丢失的关联与延期统计，可「↩ 撤回」</span>
     </div>
     <div style="margin-top:16px; font-size:13px; color:#666;">
       <p>当前数据量：<span id="dataCount"></span></p>
