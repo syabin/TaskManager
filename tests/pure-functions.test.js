@@ -491,11 +491,12 @@ if (hasFn('delayDateGroupLabel')) {
   eq('预期事项→预期', ctx.delayDateGroupLabel({ status: 'planned', date: '2026-12-23T10:00' }, today), '预期');
   eq('预期交付件→预期', ctx.delayDateGroupLabel({ _src: 'delivery', status: 'planned', date: '2026-12-01T10:00' }, today), '预期');
   eq('今天→今日', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-23T17:07' }, today), '今日');
-  eq('1 天前→7天内', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-22T16:30' }, today), '7天内');
+  eq('1 天前→昨天', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-22T16:30' }, today), '昨天');
+  eq('2 天前→7天内', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-21T16:30' }, today), '7天内');
   eq('7 天前→7天内（含）', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-16T10:00' }, today), '7天内');
   eq('8 天前→7天之前', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-15T10:00' }, today), '7天之前');
   eq('未来日期→未来', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-25T10:00' }, today), '未来');
-  eq('交付件按开始处理日期分组', ctx.delayDateGroupLabel({ _src: 'delivery', status: 'done', date: '2026-12-01T10:00', processStartDate: '2026-12-22T10:00' }, today), '7天内');
+  eq('交付件按开始处理日期分组', ctx.delayDateGroupLabel({ _src: 'delivery', status: 'done', date: '2026-12-01T10:00', processStartDate: '2026-12-22T10:00' }, today), '昨天');
   eq('空日期→7天之前', ctx.delayDateGroupLabel({ status: 'done', date: '' }, today), '7天之前');
 }
 
