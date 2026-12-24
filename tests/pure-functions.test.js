@@ -498,6 +498,20 @@ if (hasFn('delayDateGroupLabel')) {
   eq('未来日期→未来', ctx.delayDateGroupLabel({ status: 'done', date: '2026-12-25T10:00' }, today), '未来');
   eq('交付件按开始处理日期分组', ctx.delayDateGroupLabel({ _src: 'delivery', status: 'done', date: '2026-12-01T10:00', processStartDate: '2026-12-22T10:00' }, today), '昨天');
   eq('空日期→7天之前', ctx.delayDateGroupLabel({ status: 'done', date: '' }, today), '7天之前');
+  if (hasFn('delayItemDurationHours')) {
+    eq('临时事项小时', ctx.delayItemDurationHours({ _src: 'temp', durationValue: 1.5, durationUnit: 'h' }), 1.5);
+    eq('临时事项天→小时', ctx.delayItemDurationHours({ _src: 'temp', durationValue: 1, durationUnit: 'd' }), 8);
+    eq('交付件处理时长', ctx.delayItemDurationHours({ _src: 'delivery', processValue: 2, processUnit: 'h' }), 2);
+    eq('交付件天→小时', ctx.delayItemDurationHours({ _src: 'delivery', processValue: 0.5, processUnit: 'd' }), 4);
+    eq('空值→0', ctx.delayItemDurationHours(null), 0);
+  }
+  if (hasFn('formatHoursTotal')) {
+    eq('总时长整数', ctx.formatHoursTotal(8), '8');
+    eq('总时长保留小数', ctx.formatHoursTotal(8.5), '8.5');
+    eq('总时长浮点误差消除', ctx.formatHoursTotal(0.1 + 0.2), '0.3');
+    eq('总时长最多两位小数', ctx.formatHoursTotal(3.333), '3.33');
+    eq('总时长非法→0', ctx.formatHoursTotal(undefined), '0');
+  }
 }
 
 // ---------- 结果 ----------

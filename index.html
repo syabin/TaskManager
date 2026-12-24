@@ -370,6 +370,7 @@ tr.task-row-flash > td { animation: taskRowFlash 1.6s ease; }
 .delay-group-toggle:hover { border-color: var(--primary); color: var(--primary); }
 tr.date-group-row > td { background: #eef2f7; color: #475569; font-size: 12px; font-weight: 600; padding: 7px 10px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); letter-spacing: .5px; }
 tr.date-group-row:hover > td { background: #eef2f7; }
+tr.date-group-row > td.date-group-total { text-align: left; font-variant-numeric: tabular-nums; }
 
 .checkbox-group { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
 .checkbox-group label { display: flex; align-items: center; gap: 6px; padding: 4px 0; cursor: pointer; font-size: 13px; }
@@ -6330,6 +6331,21 @@ function delayDateGroupLabel(item, todayStr) {
   if (ago === 1) return '昨天';
   return ago <= 7 ? '7天内' : '7天之前';
 }
+// 延期记录分组统计用时长（小时）：临时事项按事项时长、交付件按处理时长，天按 8h 折算（与列表「时长/处理」列口径一致）
+function delayItemDurationHours(item) {
+  if (!item) return 0;
+  if (item._src === 'delivery') {
+    const v = Number(item.processValue) || 0;
+    return item.processUnit === 'd' ? v * 8 : v;
+  }
+  const v = Number(item.durationValue) || 0;
+  return item.durationUnit === 'd' ? v * 8 : v;
+}
+// 分组行总时长只显示数字：最多两位小数并去掉末尾多余的 0（如 8.5 / 8）
+function formatHoursTotal(hours) {
+  const n = Math.round((Number(hours) || 0) * 100) / 100;
+  return String(n);
+}
 function changeDelayPage(page) {
   const data = loadData();
   const combined = [...data.tempItems, ...data.deliveryItems];
@@ -6425,12 +6441,19 @@ function renderDelayItems() {
   let html = '<table data-zoom-skip="1"><thead><tr><th>类型</th><th>日期</th><th>记录ID</th><th>时长/处理</th><th>说明</th><th>导致延期</th><th>影响任务</th><th>附件</th><th>操作</th></tr></thead><tbody>';
   const todayStr = fmtDateLocal(new Date());
   let lastGroupLabel = null;
+  // 按日期分组：组变化时插入分界行（预期 → 今天 → 昨天 → 7天内 → 7天之前），并在「时长/处理」列位置显示本组总时长（数字，单位小时）
+  const groupTotals = {};
+  if (groupByDate) {
+    pageItems.forEach(x => {
+      const gl = delayDateGroupLabel(x, todayStr);
+      groupTotals[gl] = (groupTotals[gl] || 0) + delayItemDurationHours(x);
+    });
+  }
   pageItems.forEach(item => {
-    // 按日期分组：组变化时插入分界行（预期 → 今天 → 昨天 → 7天内 → 7天之前）
     if (groupByDate) {
       const gl = delayDateGroupLabel(item, todayStr);
       if (gl !== lastGroupLabel) {
-        html += `<tr class="date-group-row"><td colspan="9">${esc(gl)}</td></tr>`;
+        html += `<tr class="date-group-row"><td colspan="3">${esc(gl)}</td><td class="date-group-total" title="本组总时长（小时）">${esc(formatHoursTotal(groupTotals[gl] || 0))}</td><td colspan="5"></td></tr>`;
         lastGroupLabel = gl;
       }
     }
