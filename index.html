@@ -663,9 +663,13 @@ try {
           <option value="delivery">交付件更新</option>
         </select>
       </div>
-      <label class="delay-group-toggle" title="勾选后按「预期 / 今日 / 昨天 / 7天内 / 7天之前」分组显示，组间加日期分界行">
+      <label class="delay-group-toggle" title="勾选后按「预期 / 今天 / 昨天 / 7天内 / 7天之前」分组显示，组间加日期分界行">
         <input type="checkbox" id="delayGroupByDate" onchange="onDelayGroupToggle()" style="cursor:pointer; margin:0;">
         按日期分组
+      </label>
+      <label class="delay-group-toggle" title="勾选后隐藏所有预计事项（预期事件 / 预期交付件），只看已发生记录">
+        <input type="checkbox" id="delayHideExpected" onchange="onDelayHideExpectedToggle()" style="cursor:pointer; margin:0;">
+        隐藏预期
       </label>
       <div style="display:flex; gap:8px; margin-left:auto;">
         <button class="btn btn-primary" onclick="showTempForm()">+ 新建临时事项</button>
@@ -6259,6 +6263,7 @@ function deleteDeliveryAttachmentById(deliveryId, filename) {
 const DELAY_PAGE_SIZE_KEY = 'tm-delay-page-size';
 const DELAY_PAGE_KEY = 'tm-delay-page';
 const DELAY_GROUP_BY_DATE_KEY = 'tm-delay-group-by-date';
+const DELAY_HIDE_EXPECTED_KEY = 'tm-delay-hide-expected';
 let _delayCurrentPage = 1;
 
 function getDelayPageSize() {
@@ -6288,7 +6293,7 @@ function onDelayPageSizeChange() {
   setDelayCurrentPage(1);
   renderDelayItems();
 }
-// 「按日期分组」开关：勾选后列表按 预期 / 今日 / 昨天 / 7天内 / 7天之前 分组显示（记忆在本地）
+// 「按日期分组」开关：勾选后列表按 预期 / 今天 / 昨天 / 7天内 / 7天之前 分组显示（记忆在本地）
 function isDelayGroupByDate() {
   try { return localStorage.getItem(DELAY_GROUP_BY_DATE_KEY) === '1'; } catch (e) { return false; }
 }
@@ -6298,18 +6303,28 @@ function onDelayGroupToggle() {
   setDelayCurrentPage(1);
   renderDelayItems();
 }
+// 「隐藏预期」开关：勾选后隐藏所有预计事项（status=planned），只看已发生的临时事项 / 交付件更新（记忆在本地）
+function isDelayHideExpected() {
+  try { return localStorage.getItem(DELAY_HIDE_EXPECTED_KEY) === '1'; } catch (e) { return false; }
+}
+function onDelayHideExpectedToggle() {
+  const chk = document.getElementById('delayHideExpected');
+  try { localStorage.setItem(DELAY_HIDE_EXPECTED_KEY, chk && chk.checked ? '1' : '0'); } catch (e) {}
+  setDelayCurrentPage(1);
+  renderDelayItems();
+}
 // 延期记录用于排序/展示/分组的日期：交付件用统计日期（开始处理日期优先），临时事项用事项日期
 function delayItemStatDate(x) {
   if (!x) return '';
   return x._src === 'delivery' ? getDeliveryStatDate(x) : (x.date || '');
 }
-// 按日期分组标签：预期（预计事项置顶）/ 今日 / 昨天 / 7天内（最近 7 天）/ 7天之前；未来日期的非预期事项归「未来」
+// 按日期分组标签：预期（预计事项置顶）/ 今天 / 昨天 / 7天内（最近 7 天）/ 7天之前；未来日期的非预期事项归「未来」
 function delayDateGroupLabel(item, todayStr) {
   if (item && item.status === 'planned') return '预期';
   const today = dOnly(todayStr || fmtDateLocal(new Date()));
   const day = dOnly(delayItemStatDate(item));
   if (!day) return '7天之前';
-  if (day === today) return '今日';
+  if (day === today) return '今天';
   if (day > today) return '未来';
   const ago = calendarDaysBetween(day, today);
   if (ago === 1) return '昨天';
@@ -6333,6 +6348,7 @@ function renderDelayItems() {
   const typeFilter = (document.getElementById('delayTypeFilter') || {}).value || 'all';
   const searchVal = ((document.getElementById('delaySearchInput') || {}).value || '').trim().toLowerCase();
   const groupByDate = !!(document.getElementById('delayGroupByDate') || {}).checked;
+  const hideExpected = !!(document.getElementById('delayHideExpected') || {}).checked;
 
   // Combine both sources, tag each with its origin
   let combined = [];
@@ -6344,6 +6360,9 @@ function renderDelayItems() {
   else if (typeFilter === 'expected') combined = combined.filter(x => x._src === 'temp' && x.status === 'planned');
   else if (typeFilter === 'delivery') combined = combined.filter(x => x._src === 'delivery' && x.status !== 'planned');
   else if (typeFilter === 'deliveryExpected') combined = combined.filter(x => x._src === 'delivery' && x.status === 'planned');
+
+  // 隐藏预期：过滤掉预计事项（预期事件 / 预期交付件）
+  if (hideExpected) combined = combined.filter(x => x.status !== 'planned');
 
   // Search filter (description / id / affected task name)
   if (searchVal) {
@@ -6407,7 +6426,7 @@ function renderDelayItems() {
   const todayStr = fmtDateLocal(new Date());
   let lastGroupLabel = null;
   pageItems.forEach(item => {
-    // 按日期分组：组变化时插入分界行（预期 → 今日 → 昨天 → 7天内 → 7天之前）
+    // 按日期分组：组变化时插入分界行（预期 → 今天 → 昨天 → 7天内 → 7天之前）
     if (groupByDate) {
       const gl = delayDateGroupLabel(item, todayStr);
       if (gl !== lastGroupLabel) {
@@ -9651,10 +9670,12 @@ async function init() {
   if (cleaned) {
     saveData(data);
   }
-  // 恢复「按日期分组」开关状态
+  // 恢复「按日期分组」「隐藏预期」开关状态
   try {
     const gc = document.getElementById('delayGroupByDate');
     if (gc) gc.checked = isDelayGroupByDate();
+    const hc = document.getElementById('delayHideExpected');
+    if (hc) hc.checked = isDelayHideExpected();
   } catch (e) {}
 
   // 启动时统一重算一次（修正旧版本遗留的误判：如新增版本被标为已延期、0 小时记录等）
