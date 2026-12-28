@@ -395,6 +395,9 @@ if (hasFn('buildOcrLineHints')) {
   eq('行数', hints.length, 1);
   eq('主片段取字符最多的', hints[0].mainCluster.text, '【重要】订单变更流程审核');
   eq('行文本保留', hints[0].text, '【重要】订单变更流程审核 待开始');
+  check('行位置框 = 词框并集', hints[0].pos && hints[0].pos.x0 === 100 && hints[0].pos.y0 === 56 && hints[0].pos.x1 === 1300 && hints[0].pos.y1 === 90, JSON.stringify(hints[0].pos));
+  const noWords = ctx.buildOcrLineHints({ lines: [{ text: '原料进度沟通', confidence: 88, bbox: { x0: 10, y0: 20, x1: 120, y1: 40 }, words: [] }] });
+  check('无词框时退回行 bbox', noWords[0].pos && noWords[0].pos.x0 === 10 && noWords[0].pos.x1 === 120, JSON.stringify(noWords[0].pos));
 }
 
 if (hasFn('isMeetingDateTimeLine')) {
@@ -446,6 +449,30 @@ if (hasFn('chooseMeetingTopic')) {
   eq('会议主题前缀', ctx.chooseMeetingTopic([{ text: '会议主题：订单评审', conf: 90, ink: 0.2 }]), '订单评审');
   // 全部是噪声行 → 空
   eq('无候选返回空', ctx.chooseMeetingTopic([{ text: '发起人 黄星', conf: 90, ink: 0.1 }, { text: '地点 403会议室', conf: 90, ink: 0.1 }]), '');
+  // 标题被 OCR 拆成同一水平行上的两段（「25P122」+「原料进度沟通」）→ 按 x 顺序拼回完整标题
+  const splitTitle = [
+    { text: '今天', conf: 96, ink: 0.4, pos: { x0: 10, y0: 5, x1: 60, y1: 30 } },
+    { text: '25P122', conf: 95, ink: 0.42, pos: { x0: 48, y0: 40, x1: 130, y1: 64 } },
+    { text: '原料进度沟通', conf: 93, ink: 0.41, pos: { x0: 138, y0: 41, x1: 260, y1: 64 } },
+    { text: '12月28日 周一 16:00 - 16:30', conf: 89, ink: 0.18, pos: { x0: 50, y0: 70, x1: 363, y1: 90 } },
+    { text: '发起人 杨爱华', conf: 86, ink: 0.3, pos: { x0: 48, y0: 100, x1: 202, y1: 120 } },
+  ];
+  eq('标题被拆成同两段时拼回完整标题', ctx.chooseMeetingTopic(splitTitle), '25P122 原料进度沟通');
+  eq('碎片顺序颠倒仍按 x 排序', ctx.chooseMeetingTopic([splitTitle[0], splitTitle[2], splitTitle[1], splitTitle[3], splitTitle[4]]), '25P122 原料进度沟通');
+  eq('右侧状态标签不并入标题', ctx.chooseMeetingTopic([
+    splitTitle[2], splitTitle[1], splitTitle[3],
+    { text: '待开始 .…', conf: 90, ink: 0.2, pos: { x0: 600, y0: 42, x1: 680, y1: 64 } },
+  ]), '25P122 原料进度沟通');
+  eq('两段中文碎片不补空格', ctx.chooseMeetingTopic([
+    { text: '原料进度', conf: 93, ink: 0.41, pos: { x0: 48, y0: 40, x1: 140, y1: 64 } },
+    { text: '沟通会', conf: 92, ink: 0.4, pos: { x0: 148, y0: 41, x1: 220, y1: 64 } },
+    { text: '12月28日 周一 16:00 - 16:30', conf: 89, ink: 0.18, pos: { x0: 50, y0: 70, x1: 363, y1: 90 } },
+  ]), '原料进度沟通会');
+  eq('不同行的其他标题不并入', ctx.chooseMeetingTopic([
+    { text: '25P122 原料进度沟通', conf: 95, ink: 0.42, pos: { x0: 48, y0: 40, x1: 260, y1: 64 } },
+    { text: '12月28日 周一 16:00 - 16:30', conf: 89, ink: 0.18, pos: { x0: 50, y0: 70, x1: 363, y1: 90 } },
+    { text: '设计经理周早会', conf: 90, ink: 0.42, pos: { x0: 48, y0: 100, x1: 220, y1: 124 } },
+  ]), '25P122 原料进度沟通');
 }
 
 if (hasFn('pickTopicFromPlainLines')) {

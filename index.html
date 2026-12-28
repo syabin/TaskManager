@@ -4640,7 +4640,17 @@ function buildOcrLineHints(ocrData) {
     clusters.forEach(function (c) {
       if (!main || c.text.length > main.text.length || (c.text.length === main.text.length && c.x0 < main.x0)) main = c;
     });
-    out.push({ text: text, conf: (l && typeof l.confidence === 'number') ? l.confidence : null, clusters: clusters, mainCluster: main });
+    // 行的位置框：优先用词框并集（缺失时退回 tesseract 的行 bbox）。
+    // 用于把被 OCR 拆成多个「行对象」但实际在同一水平行的标题碎片重新拼起来。
+    var pos = null;
+    var bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    words.forEach(function (w) { bx0 = Math.min(bx0, w.x0); by0 = Math.min(by0, w.y0); bx1 = Math.max(bx1, w.x1); by1 = Math.max(by1, w.y1); });
+    if (!words.length && l && l.bbox) {
+      var lb = l.bbox;
+      if (isFinite(lb.x0) && isFinite(lb.y0) && isFinite(lb.x1) && isFinite(lb.y1)) { bx0 = lb.x0; by0 = lb.y0; bx1 = lb.x1; by1 = lb.y1; }
+    }
+    if (isFinite(bx0) && isFinite(bx1) && isFinite(by0) && isFinite(by1)) pos = { x0: bx0, y0: by0, x1: bx1, y1: by1 };
+    out.push({ text: text, conf: (l && typeof l.confidence === 'number') ? l.confidence : null, clusters: clusters, mainCluster: main, pos: pos });
   });
   return out;
 }
@@ -4764,15 +4774,29 @@ function isMeetingTitleLine(text) {
   return true;
 }
 
+// 把同一水平行上的若干标题片段按 x 顺序拼回完整标题：中英/数字相接处补一个空格
+function joinOcrTopicParts(parts) {
+  var out = '';
+  (parts || []).forEach(function (p) {
+    var t = String(p || '').trim();
+    if (!t) return;
+    if (!out) { out = t; return; }
+    if (out.indexOf(t) >= 0) return;   // 整行文本里已包含该片段，不重复拼
+    var needSpace = /[A-Za-z0-9]$/.test(out) || /^[A-Za-z0-9]/.test(t);
+    out += (needSpace ? ' ' : '') + t;
+  });
+  return out;
+}
+
 // 从 OCR 行结构中选主题（事项）：优先取黑体字——着墨率最高的候选行，紧挨日期时间行的行加权。
-// lines: [{ text, conf, ink }]（ink 可缺省：无像素数据时退化为位置 + 置信度）
+// lines: [{ text, conf, ink, pos }]（ink / pos 可缺省：无像素数据时退化为位置 + 置信度）
 function chooseMeetingTopic(lines) {
   if (!lines || !lines.length) return '';
   var norm = [];
   lines.forEach(function (l) {
     var t = normalizeOcrText(String((l && l.text) || '')).replace(/\n+/g, ' ').trim();
     if (!t) return;
-    norm.push({ text: t, conf: (l && typeof l.conf === 'number') ? l.conf : null, ink: (l && typeof l.ink === 'number') ? l.ink : null });
+    norm.push({ i: norm.length, text: t, conf: (l && typeof l.conf === 'number') ? l.conf : null, ink: (l && typeof l.ink === 'number') ? l.ink : null, pos: (l && l.pos && isFinite(l.pos.x0) && isFinite(l.pos.x1) && isFinite(l.pos.y0) && isFinite(l.pos.y1)) ? l.pos : null });
   });
   if (!norm.length) return '';
   // 带「会议主题：xxx」前缀的行直接取前缀后的内容
@@ -4786,7 +4810,7 @@ function chooseMeetingTopic(lines) {
   for (var j = 0; j < norm.length; j++) {
     if (j === dtIdx) continue;
     if (!isMeetingTitleLine(norm[j].text)) continue;
-    cands.push({ i: j, text: norm[j].text, ink: norm[j].ink, conf: norm[j].conf });
+    cands.push({ i: j, text: norm[j].text, ink: norm[j].ink, conf: norm[j].conf, pos: norm[j].pos });
   }
   if (!cands.length) return '';
   // 低置信度的行多是头像/昵称栏的乱码；只要还有正常候选就淘汰它们
@@ -4802,7 +4826,29 @@ function chooseMeetingTopic(lines) {
     else score += -c.i * 0.001 + (c.conf !== null ? (c.conf / 100) * 0.01 : 0);
     if (score > bestScore) { bestScore = score; best = c; }
   });
-  return best ? cleanOcrTopic(best.text) : '';
+  if (!best) return '';
+  // 标题被 OCR 拆成同一水平行上的多段（例如「25P122」与「原料进度沟通」分成两个行对象）时，
+  // 把紧邻的同一行候选片段按 x 顺序拼回完整标题，避免只取到其中一段。
+  var picked = [best];
+  if (best.pos) {
+    var bh = Math.max(1, best.pos.y1 - best.pos.y0);
+    norm.forEach(function (n) {
+      if (n === best || n.i === dtIdx || !n.pos) return;
+      if (n.conf !== null && n.conf < 15) return;
+      if (!isMeetingTitleLine(n.text)) return;
+      var nh = Math.max(1, n.pos.y1 - n.pos.y0);
+      var overlap = Math.min(best.pos.y1, n.pos.y1) - Math.max(best.pos.y0, n.pos.y0);
+      if (overlap < Math.min(bh, nh) * 0.5) return;                 // 不在同一水平行
+      var gap = n.pos.x0 > best.pos.x1 ? n.pos.x0 - best.pos.x1 : (best.pos.x0 > n.pos.x1 ? best.pos.x0 - n.pos.x1 : 0);
+      if (gap > Math.max(bh, nh) * 3) return;                        // 离得太远（可能是右侧状态标签）
+      picked.push(n);
+    });
+  }
+  picked.sort(function (a, b) {
+    var ax = a.pos ? a.pos.x0 : 0, bx = b.pos ? b.pos.x0 : 0;
+    return ax - bx;
+  });
+  return cleanOcrTopic(joinOcrTopicParts(picked.map(function (c) { return c.text; })).trim() || best.text);
 }
 
 // 纯文本兜底：没有行框/像素信息时，按「紧挨日期时间行上方 → 下方 → 全篇首个候选」找标题
