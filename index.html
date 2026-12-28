@@ -911,7 +911,6 @@ try {
   <div class="modal" id="modalContent" role="dialog" aria-modal="true" aria-label="对话框" tabindex="-1"></div>
 </div>
 
-<script src="ocr-assets.js"></script>
 <script>
 // ====== Data Layer ======
 const STORAGE_KEY = 'task-temp-manager';
@@ -3491,7 +3490,7 @@ function showVersionForm(taskId) {
   const nextVer = nextVersionLabel(task);
   const curVerRec = (task.versions || []).find(v => v.version === task.currentVersion);
   const defaultUnplanned = !!(curVerRec && curVerRec.unplanned);
-  const verDate = nowLocalDT();
+  const verDate = dOnly(nowLocalDT());
   const defaultEnd = nextCalendarDay(verDate);
   const triggerOpts = [
     ['delivery', '交付件更新导致'],
@@ -3512,14 +3511,9 @@ function showVersionForm(taskId) {
   openModal(`
     <div class="modal-header"><h3>新增版本 - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
-      <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;background:#eef2ff;padding:8px 10px;border-radius:6px;">
-        当前版本 <b>${escAttr(task.currentVersion || 'R0')}</b>。新版本会以新的计划完成时间为基线重新计算延期；此前各版的延期记录会保留并在时间线里按版本分组。<br>
-        该版计划完成时间默认取版本日期的后一天（修改版本日期会自动跟随），可按需调整；若勾选「计划外」，该日期会带入生成的预期事项日期。若晚于上一版（完成时间被推后），任务会标记为「已延期」；提前或不变则不标记。<br>
-        版本标识由「版本号 + 版本日期」自动组成（如 ${escAttr(nextVer)}-${escAttr(dOnly(verDate))}），只要这个组合不重复即可，同一版本号可在不同日期重复使用。
-      </p>
       <div class="form-row">
-        <div class="form-group"><label>版本号</label><input type="text" id="mVerNo" value="${nextVer}" style="width:100px;" oninput="updateVerPreview()"></div>
-        <div class="form-group"><label>版本日期</label><input type="datetime-local" id="mVerDate" value="${verDate}" onchange="onVerDateChange()"></div>
+        <div class="form-group" style="flex:0 0 110px;"><label>版本号</label><input type="text" id="mVerNo" value="${nextVer}" style="width:100%;" oninput="updateVerPreview()"></div>
+        <div class="form-group"><label>版本日期</label><input type="date" id="mVerDate" value="${dOnly(verDate)}" onchange="onVerDateChange()"></div>
       </div>
       <div id="mVerPreview" style="font-size:12px; color:var(--primary); margin:-4px 0 10px;"></div>
       <div class="form-row">
@@ -3569,7 +3563,7 @@ async function saveTaskVersion(taskId) {
     const task = data.tasks.find(t => t.id === taskId);
     if (!task) return;
     const verNoInput = (document.getElementById('mVerNo').value || '').trim();
-    const verDate = document.getElementById('mVerDate').value || nowLocalDT();
+    const verDate = dOnly(document.getElementById('mVerDate').value) || dOnly(nowLocalDT());
     const trigger = document.getElementById('mVerTrigger').value;
     const newEnd = document.getElementById('mVerEnd').value;
     const note = (document.getElementById('mVerNote').value || '').trim();
@@ -3662,7 +3656,7 @@ function editTaskVersion(taskId, version) {
     <div class="modal-header"><h3>编辑版本 ${escAttr(version)} - ${escAttr(task.taskName)}</h3><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
       <div class="form-row">
-        <div class="form-group"><label>版本日期</label><input type="datetime-local" id="mVerEditDate" value="${toDT(v.date)}"></div>
+        <div class="form-group"><label>版本日期</label><input type="date" id="mVerEditDate" value="${dOnly(v.date)}"></div>
         <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEditEnd" value="${dOnly(v.plannedEndDate || task.plannedEndDate)}"></div>
       </div>
       <div class="form-group"><label>版本说明</label><textarea id="mVerEditNote" rows="2">${escAttr(v.reason || '')}</textarea></div>
@@ -3687,7 +3681,7 @@ function saveTaskVersionEdit(taskId, version) {
   if (!task) return;
   const v = (task.versions || []).find(x => x.version === version);
   if (!v) return;
-  v.date = document.getElementById('mVerEditDate').value || v.date;
+  v.date = dOnly(document.getElementById('mVerEditDate').value) || v.date;
   // 版本标识 = 版本号 + 版本日期：修改日期后同步重命名版本标识（初始版本 R0 保持原名）
   const oldKey = version;
   const newKey = oldKey === 'R0' ? 'R0' : composeVersionLabel(versionBaseNo(oldKey), v.date);
@@ -4494,9 +4488,32 @@ function renderPendingFiles() {
 // 附件（会议邀请截图）→ 识别文字 → 解析主题 / 日期 / 时长 → 回填表单
 // 引擎与中文语言包放在同目录的 ocr-assets.js 中（window.__TM_OCR_ASSETS），同源加载、不走 CDN，
 // 也不会出现「OCR 引擎加载失败，请检查网络后重试」。
+// 该文件约 6MB：改为首次点击识别时才按需加载，不再阻塞页面启动。
 
 var _tesseractPromise = null;
+var _ocrAssetsPromise = null;
 var _ocrRunning = false;
+
+// 按需加载 ocr-assets.js（一次性，失败不缓存）
+function ensureOcrAssets() {
+  if (window.__TM_OCR_ASSETS) return Promise.resolve(window.__TM_OCR_ASSETS);
+  if (_ocrAssetsPromise) return _ocrAssetsPromise;
+  _ocrAssetsPromise = new Promise(function (resolve, reject) {
+    var s = document.createElement('script');
+    s.src = 'ocr-assets.js';
+    s.async = true;
+    s.onload = function () {
+      if (window.__TM_OCR_ASSETS) resolve(window.__TM_OCR_ASSETS);
+      else reject(new Error('缺少 OCR 资源文件 ocr-assets.js，请确认它与 index.html 在同一目录'));
+    };
+    s.onerror = function () {
+      reject(new Error('OCR 资源文件 ocr-assets.js 加载失败，请确认它与 index.html 在同一目录'));
+    };
+    document.head.appendChild(s);
+  });
+  _ocrAssetsPromise.catch(function () { _ocrAssetsPromise = null; });
+  return _ocrAssetsPromise;
+}
 
 function _ocrBase64ToBytes(b64) {
   var bin = atob(String(b64 || '').replace(/\s+/g, ''));
@@ -4505,26 +4522,27 @@ function _ocrBase64ToBytes(b64) {
   return out;
 }
 
-// 加载内嵌的主引擎脚本（一次性）
+// 加载内嵌的主引擎脚本（一次性，自动先确保资源文件已就绪）
 function loadTesseractEngine() {
   if (window.Tesseract) return Promise.resolve(window.Tesseract);
   if (_tesseractPromise) return _tesseractPromise;
-  _tesseractPromise = new Promise(function (resolve, reject) {
-    var AS = window.__TM_OCR_ASSETS || {};
-    if (!AS.main) { reject(new Error('缺少 OCR 资源文件 ocr-assets.js，请确认它与 index.html 在同一目录')); return; }
-    var url = URL.createObjectURL(new Blob([AS.main], { type: 'application/javascript' }));
-    var s = document.createElement('script');
-    s.src = url;
-    s.onload = function () {
-      try { URL.revokeObjectURL(url); } catch (e) {}
-      if (window.Tesseract) resolve(window.Tesseract);
-      else reject(new Error('OCR 引擎初始化失败'));
-    };
-    s.onerror = function () {
-      try { URL.revokeObjectURL(url); } catch (e) {}
-      reject(new Error('OCR 引擎初始化失败'));
-    };
-    document.head.appendChild(s);
+  _tesseractPromise = ensureOcrAssets().then(function (AS) {
+    return new Promise(function (resolve, reject) {
+      if (!AS.main) { reject(new Error('缺少 OCR 资源文件 ocr-assets.js，请确认它与 index.html 在同一目录')); return; }
+      var url = URL.createObjectURL(new Blob([AS.main], { type: 'application/javascript' }));
+      var s = document.createElement('script');
+      s.src = url;
+      s.onload = function () {
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        if (window.Tesseract) resolve(window.Tesseract);
+        else reject(new Error('OCR 引擎初始化失败'));
+      };
+      s.onerror = function () {
+        try { URL.revokeObjectURL(url); } catch (e) {}
+        reject(new Error('OCR 引擎初始化失败'));
+      };
+      document.head.appendChild(s);
+    });
   });
   // 失败不缓存，下次点击可重试（之前失败一次后整个会话都失败）
   _tesseractPromise.catch(function () { _tesseractPromise = null; });
@@ -4534,7 +4552,7 @@ function loadTesseractEngine() {
 // 用内嵌的 core / worker / 中文语言包起一个独立 worker 识别图片
 async function ocrImageToText(file) {
   var T = await loadTesseractEngine();
-  var AS = window.__TM_OCR_ASSETS || {};
+  var AS = await ensureOcrAssets();
   if (!AS.core || !AS.worker || !AS.lang) throw new Error('缺少 OCR 资源文件 ocr-assets.js，请确认它与 index.html 在同一目录');
   var coreUrl = URL.createObjectURL(new Blob([AS.core], { type: 'application/javascript' }));
   var workerUrl = URL.createObjectURL(new Blob([AS.worker], { type: 'application/javascript' }));

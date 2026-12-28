@@ -583,7 +583,7 @@ async function runAsyncTests() {
       eq('升版预期事项数量', memData.tempItems.length, 1);
       eq('升版预期事项日期 = 新版计划完成日期', memData.tempItems[0].date, '2026-12-23');
       eq('升版预期事项归属版本 = 版本号+日期', memData.tempItems[0].version, 'R1-2026-12-22');
-      eq('版本记录 date 保留事件时间', t.versions[1].date, '2026-12-22T17:43');
+      eq('版本记录 date 只保留日期（去掉时间）', t.versions[1].date, '2026-12-22');
       // 允许相同版本号在不同日期重复使用（组合不重复）
       fields.mVerNo = { value: 'R1' };
       fields.mVerDate = { value: '2026-12-25T09:00' };
