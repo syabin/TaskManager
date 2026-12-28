@@ -1042,6 +1042,7 @@ function saveData(data) {
     try { showToast('保存失败：浏览器本地存储不可用或空间不足（' + reason + '），本次修改尚未落盘', 'error'); } catch (_) {}
     return false;
   }
+  _dataEpoch++;
   updateDataStatus();
   // 数据变更后按最新的事项开始时间/处理时长重新分摊趋势图（≤4h 记当日；>4h 首日容量取决于开始时间）
   try {
@@ -1101,6 +1102,7 @@ function undoLastAction() {
     showToast('撤回失败：本地存储不可用或空间不足', 'error');
     return;
   }
+  _dataEpoch++;
   updateDataStatus();
   updateUndoButton();
   // 完整刷新受影响的视图（任务 / 临时事项 / 交付件 / 延期记录 / 侧栏 / 当前激活的汇总或趋势页）
@@ -1906,6 +1908,9 @@ function zoomMigrateToAuto() {
 // ====== Tab Switching ======
 const TAB_KEY = 'tm-active-tab';
 const TAB_NAMES = ['tasks', 'delays', 'heatmap', 'review', 'data'];
+// 各标签页最近一次渲染时的数据版本号：数据没变时切换标签不再整页重渲染（点击跳转更顺）
+let _dataEpoch = 0;
+const _tabRenderedEpoch = {};
 function switchTab(name) {
   document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(el => { el.classList.remove('active'); el.setAttribute('aria-selected', 'false'); });
@@ -1914,13 +1919,15 @@ function switchTab(name) {
   if (activeTabBtn) { activeTabBtn.classList.add('active'); activeTabBtn.setAttribute('aria-selected', 'true'); }
   // 记住当前标签页，刷新后回到同一页
   try { localStorage.setItem(TAB_KEY, name); } catch (e) {}
-  if (name === 'tasks') renderTasks();
-  if (name === 'delays') renderDelayItems();
-  if (name === 'heatmap') renderHeatmap();
-  if (name === 'review') renderReview();
+  let rendered = false;
+  if (name === 'tasks' && _tabRenderedEpoch.tasks !== _dataEpoch) { renderTasks(); rendered = true; }
+  if (name === 'delays' && _tabRenderedEpoch.delays !== _dataEpoch) { renderDelayItems(); rendered = true; }
+  if (name === 'heatmap' && _tabRenderedEpoch.heatmap !== _dataEpoch) { renderHeatmap(); rendered = true; }
+  if (name === 'review' && _tabRenderedEpoch.review !== _dataEpoch) { renderReview(); rendered = true; }
   if (name === 'data') { updateDataStatus(); ghLoadConfig(); }
-  // 应用全局统一缩放
-  try { applyZoom(); } catch (e) {}
+  // 缩放是全局统一系数：只在有内容重渲染时异步重算（rAF 合并）；
+  // 切换标签本身不再同步测量全部标签页（原先每次切换都要强制布局，点击会卡一下）
+  if (rendered) { try { scheduleAutoZoom(); } catch (e) {} }
 }
 
 // 刷新后恢复上次所在的标签页
@@ -2324,7 +2331,7 @@ function bindProjNavDrag() {
 
 function jumpToProject(project) {
   switchTab('tasks');
-  setTimeout(function () {
+  requestAnimationFrame(function () {
     document.querySelectorAll('.proj-nav-item').forEach(x => x.classList.toggle('active', x.dataset.project === project));
     let el = null;
     try { el = document.querySelector('.project-group[data-project="' + CSS.escape(project) + '"]'); } catch (e) {}
@@ -2332,7 +2339,7 @@ function jumpToProject(project) {
     el.scrollIntoView({ block: 'start' });
     el.classList.add('flash');
     setTimeout(() => el.classList.remove('flash'), 1600);
-  }, 60);
+  });
 }
 
 function toggleProjNav() {
@@ -2738,13 +2745,13 @@ function jumpToTaskFromTemp(itemId) {
   const task = data.tasks.find(t => t.id === tid);
   if (!task) { showToast('关联的待办任务已被删除'); return; }
   switchTab('tasks');
-  setTimeout(function () {
+  requestAnimationFrame(function () {
     const row = document.querySelector('tr[data-task-id="' + tid + '"]');
     if (!row) { showToast('当前筛选条件下看不到「' + task.taskName + '」'); return; }
     row.scrollIntoView({ block: 'center' });
     row.classList.add('task-row-flash');
     setTimeout(() => row.classList.remove('task-row-flash'), 1600);
-  }, 80);
+  });
 }
 
 // 把任务复制为 CSV（字段顺序与「批量导入」一致：项目号,项目名称,任务名称,开始时间,计划完成时间,状态）
@@ -3499,7 +3506,7 @@ function showVersionForm(taskId) {
     ['other', '其它原因']
   ].map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
   const uploadSection = hasArchivePath()
-    ? `<div class="form-group"><label>升版证明附件 <span style="color:var(--text-muted); font-weight:400;">（选填，自动归档到该版预期事项 / 版本记录）</span></label>
+    ? `<div class="form-group"><label>升版证明附件 <span style="color:var(--text-muted); font-weight:400;">（选填，仅归档到版本记录，不会加到计划外事项上）</span></label>
         <div class="drop-zone" id="dropZone" onclick="document.getElementById('fileInput').click()">
           <div class="drop-zone-text">拖拽文件到此处或<strong>点击选择</strong></div>
           <div class="paste-hint">支持 Ctrl+V 粘贴</div>
@@ -3613,21 +3620,15 @@ async function saveTaskVersion(taskId) {
     const expectedItem = verUnplanned ? ensureUnplannedExpectedItem(data, task, verNo, newEnd) : null;
     if (expectedItem) expectedItem.date = newEnd;
 
-    // 升版证明附件：勾选计划外时归档到该预期事项，否则归档到版本记录
+    // 升版证明附件：只归档到版本记录（不挂到计划外预期事项上，避免计划外事项多带入附件）
     const files = _pendingFiles.slice();
     if (files.length > 0 && hasArchivePath()) {
       try {
-        let host = expectedItem;
-        if (host) {
-          verRec.attachmentItemId = host.id;
-        } else {
-          host = { id: genId(), date: dOnly(verDate) };
-          verRec.attachmentHost = host;
-        }
+        const host = { id: genId(), date: dOnly(verDate) };
         const saved = await saveAttachmentsToDisk(host, files);
         if (saved.length) {
-          if (expectedItem) expectedItem.attachments = (expectedItem.attachments || []).concat(saved);
-          else verRec.attachments = saved;
+          verRec.attachmentHost = host;
+          verRec.attachments = saved;
         }
       } catch (e) {
         showToast('升版证明附件保存失败：' + ((e && e.message) || '未知错误'), 'error');
@@ -3801,6 +3802,7 @@ function showTaskVersions(taskId) {
 }
 
 function renderTasks() {
+  _tabRenderedEpoch.tasks = _dataEpoch;
   const data = loadData();
 
   // Initialize/update project dropdown filter (restore saved state)
@@ -6413,6 +6415,7 @@ function changeDelayPage(page) {
 }
 
 function renderDelayItems() {
+  _tabRenderedEpoch.delays = _dataEpoch;
   const data = loadData();
   const pageSizeSelect = document.getElementById('delayPageSize');
   if (pageSizeSelect) pageSizeSelect.value = String(getDelayPageSize());
@@ -6779,6 +6782,7 @@ function getDeliveryItemAffectedTasks(item, tasks) {
 }
 
 function renderReview() {
+  _tabRenderedEpoch.review = _dataEpoch;
   const data = loadData();
   const direction = document.getElementById('summaryDirection').value;
 
@@ -7158,6 +7162,7 @@ function hmHoursText(h) {
 }
 
 function renderHeatmap() {
+  _tabRenderedEpoch.heatmap = _dataEpoch;
   hmInitMonth();
   const grid = document.getElementById('hmGrid');
   const yearLabel = document.getElementById('hmYearLabel');
@@ -9727,7 +9732,7 @@ function recalcAllTasksOnLoad() {
     if (snap(t) !== before) changed = true;
   });
   if (changed) {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (e) {}
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); _dataEpoch++; } catch (e) {}
   }
   return changed;
 }
@@ -9796,6 +9801,7 @@ async function init() {
   window.addEventListener('storage', function (e) {
     if (e.key !== STORAGE_KEY) return;
     try {
+      _dataEpoch++;
       updateDataStatus();
       renderTasks();
       renderTempItems();
