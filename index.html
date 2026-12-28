@@ -3379,13 +3379,23 @@ function blockedNoticeHtml(task) {
   </p>`;
 }
 
-// ====== 任务版本（R0 / R1 / R2 ...）======
+// ====== 任务版本（R0 / R1-2026-12-28 ...）======
 // 版本 = 一次重新定版：换版即归档当前版本、以新计划完成时间为基线继续算延期。
 // 与「计划调整」的区别：版本带触发原因与独立时间线节点，可追溯每一版为何而改。
+// 版本标识 = 版本号 + 版本日期（如 R2-2026-12-28），只要组合不重复即可（同一版本号可在不同日期重复使用）。
+function versionBaseNo(ver) {
+  return String(ver || '').trim().replace(/-\d{4}-\d{2}-\d{2}$/, '');
+}
+function composeVersionLabel(no, dateStr) {
+  const base = versionBaseNo(no);
+  if (!base) return '';
+  const d = dOnly(dateStr);
+  return d ? base + '-' + d : base;
+}
 function nextVersionLabel(task) {
   const vers = task.versions || [];
   let max = 0;
-  vers.forEach(v => { const m = /^R(\d+)$/.exec(v.version || ''); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  vers.forEach(v => { const m = /^R(\d+)(?:-\d{4}-\d{2}-\d{2})?$/i.exec(v.version || ''); if (m) max = Math.max(max, parseInt(m[1], 10)); });
   return 'R' + (max + 1);
 }
 
@@ -3396,8 +3406,8 @@ function nextVersionLabel(task) {
 // template：交付件场景传入的实操数据（时长/日期/状态），用于生成计划外事项。
 function autoNewVersionForTask(data, task, eventDate, durationHours, reason, item, eventStatus, template) {
   if (!task || task.status !== '已完成') return '';
-  const verNo = nextVersionLabel(task);
   const verDate = eventDate || nowLocalDT();
+  const verNo = composeVersionLabel(nextVersionLabel(task), verDate);
   const endBase = eventEndDate(eventDate, durationHours) || task.currentEndDate || task.plannedEndDate;
   const prevBaseline = task.currentEndDate || task.adjustedEndDate || task.plannedEndDate || '';
   const label = reason ? ('延期触发：' + reason) : '延期触发自动开版';
@@ -3461,6 +3471,16 @@ function onVerDateChange() {
   if (!dEl || !eEl) return;
   // 用户未手动改过计划完成时间时，跟随版本日期自动取「创建日的后一天」
   if (eEl.getAttribute('data-auto') === '1' || !eEl.value) eEl.value = nextCalendarDay(dEl.value);
+  updateVerPreview();
+}
+// 新增版本弹窗：实时预览「版本号-日期」组成的版本标识
+function updateVerPreview() {
+  const noEl = document.getElementById('mVerNo');
+  const dEl = document.getElementById('mVerDate');
+  const pEl = document.getElementById('mVerPreview');
+  if (!pEl || !noEl || !dEl) return;
+  const key = composeVersionLabel(noEl.value, dEl.value);
+  pEl.textContent = key ? ('版本标识：' + key + '（版本号+日期，只要这个组合不重复即可）') : '请填写版本号';
 }
 
 function showVersionForm(taskId) {
@@ -3494,12 +3514,14 @@ function showVersionForm(taskId) {
     <div class="modal-body">
       <p style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;background:#eef2ff;padding:8px 10px;border-radius:6px;">
         当前版本 <b>${escAttr(task.currentVersion || 'R0')}</b>。新版本会以新的计划完成时间为基线重新计算延期；此前各版的延期记录会保留并在时间线里按版本分组。<br>
-        该版计划完成时间默认取版本日期的后一天（修改版本日期会自动跟随），可按需调整；若勾选「计划外」，该日期会带入生成的预期事项日期。若晚于上一版（完成时间被推后），任务会标记为「已延期」；提前或不变则不标记。
+        该版计划完成时间默认取版本日期的后一天（修改版本日期会自动跟随），可按需调整；若勾选「计划外」，该日期会带入生成的预期事项日期。若晚于上一版（完成时间被推后），任务会标记为「已延期」；提前或不变则不标记。<br>
+        版本标识由「版本号 + 版本日期」自动组成（如 ${escAttr(nextVer)}-${escAttr(dOnly(verDate))}），只要这个组合不重复即可，同一版本号可在不同日期重复使用。
       </p>
       <div class="form-row">
-        <div class="form-group"><label>版本号</label><input type="text" id="mVerNo" value="${nextVer}" style="width:100px;"></div>
+        <div class="form-group"><label>版本号</label><input type="text" id="mVerNo" value="${nextVer}" style="width:100px;" oninput="updateVerPreview()"></div>
         <div class="form-group"><label>版本日期</label><input type="datetime-local" id="mVerDate" value="${verDate}" onchange="onVerDateChange()"></div>
       </div>
+      <div id="mVerPreview" style="font-size:12px; color:var(--primary); margin:-4px 0 10px;"></div>
       <div class="form-row">
         <div class="form-group"><label>触发原因</label><select id="mVerTrigger">${triggerOpts}</select></div>
         <div class="form-group"><label>该版计划完成时间</label><input type="date" id="mVerEnd" value="${defaultEnd}" data-auto="1" oninput="this.removeAttribute('data-auto')"></div>
@@ -3519,6 +3541,7 @@ function showVersionForm(taskId) {
       <button class="btn btn-primary" id="btnSaveVersion" data-enter-submit onclick="saveTaskVersion('${taskId}')">确认新增版本</button>
     </div>
   `);
+  updateVerPreview();
   if (hasArchivePath()) {
     setTimeout(function() {
       var dropZone = document.getElementById('dropZone');
@@ -3545,15 +3568,17 @@ async function saveTaskVersion(taskId) {
     const data = loadData();
     const task = data.tasks.find(t => t.id === taskId);
     if (!task) return;
-    const verNo = (document.getElementById('mVerNo').value || '').trim();
+    const verNoInput = (document.getElementById('mVerNo').value || '').trim();
     const verDate = document.getElementById('mVerDate').value || nowLocalDT();
     const trigger = document.getElementById('mVerTrigger').value;
     const newEnd = document.getElementById('mVerEnd').value;
     const note = (document.getElementById('mVerNote').value || '').trim();
     const verUnplannedEl = document.getElementById('mVerUnplanned');
     const verUnplanned = !!(verUnplannedEl && verUnplannedEl.checked);
-    if (!verNo) { showToast('请填写版本号', 'error'); return; }
-    if ((task.versions || []).some(v => v.version.toLowerCase() === verNo.toLowerCase())) { showToast('该版本号已存在', 'error'); return; }
+    if (!verNoInput) { showToast('请填写版本号', 'error'); return; }
+    // 版本标识 = 版本号 + 版本日期（如 R2-2026-12-28），组合不重复即可
+    const verNo = composeVersionLabel(verNoInput, verDate);
+    if ((task.versions || []).some(v => (v.version || '').toLowerCase() === verNo.toLowerCase())) { showToast('该版本号+日期已存在：' + verNo, 'error'); return; }
     if (!newEnd) { showToast('请填写该版计划完成时间', 'error'); return; }
     const prevBaseline = task.currentEndDate || task.adjustedEndDate || task.plannedEndDate || '';
 
@@ -3663,6 +3688,21 @@ function saveTaskVersionEdit(taskId, version) {
   const v = (task.versions || []).find(x => x.version === version);
   if (!v) return;
   v.date = document.getElementById('mVerEditDate').value || v.date;
+  // 版本标识 = 版本号 + 版本日期：修改日期后同步重命名版本标识（初始版本 R0 保持原名）
+  const oldKey = version;
+  const newKey = oldKey === 'R0' ? 'R0' : composeVersionLabel(versionBaseNo(oldKey), v.date);
+  if (newKey !== oldKey) {
+    if ((task.versions || []).some(x => x !== v && (x.version || '').toLowerCase() === newKey.toLowerCase())) {
+      showToast('该版本号+日期已存在：' + newKey, 'error');
+      return;
+    }
+    v.version = newKey;
+    if (task.currentVersion === oldKey) task.currentVersion = newKey;
+    (task.delayRecords || []).forEach(r => { if (r.version === oldKey) r.version = newKey; });
+    (data.tempItems || []).forEach(it => { if (it.sourceTaskId === task.id && it.version === oldKey) it.version = newKey; });
+    (data.deliveryItems || []).forEach(d => { if (d.sourceTaskId === task.id && d.version === oldKey) d.version = newKey; });
+  }
+  const curKey = v.version;
   v.plannedEndDate = document.getElementById('mVerEditEnd').value || v.plannedEndDate;
   v.reason = (document.getElementById('mVerEditNote').value || '').trim();
   const verUnplannedEditEl = document.getElementById('mVerEditUnplanned');
@@ -3678,12 +3718,12 @@ function saveTaskVersionEdit(taskId, version) {
   }
   // 同步版本切换记录的说明/基线
   (task.delayRecords || []).forEach(r => {
-    if (r.type === 'version' && r.version === version) {
+    if (r.type === 'version' && r.version === curKey) {
       r.date = v.date; r.adjustToDate = v.plannedEndDate; r.versionReason = v.reason; r.reason = v.reason || r.reason;
     }
   });
   // 该版本的预期临时事项日期跟随新版计划完成日期
-  const expItem = (data.tempItems || []).find(it => it.sourceTaskId === task.id && (it.version || 'R0') === version);
+  const expItem = (data.tempItems || []).find(it => it.sourceTaskId === task.id && (it.version || 'R0') === curKey);
   if (expItem && expItem.status === 'planned') expItem.date = v.plannedEndDate;
   recalcTaskEndDate(task);
   saveData(data);

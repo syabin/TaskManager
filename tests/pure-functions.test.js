@@ -158,6 +158,21 @@ if (hasFn('spreadHoursIntoWorkdays')) {
     eq('>4h 傍晚跨次日', ctx.eventEndDate('2026-12-23T18:00', 6), '2026-12-24');
   }
 }
+if (hasFn('composeVersionLabel')) {
+  eq('版本标识=版本号-日期', ctx.composeVersionLabel('R2', '2026-12-28T16:54'), 'R2-2026-12-28');
+  eq('版本标识纯日期', ctx.composeVersionLabel('R2', '2026-12-28'), 'R2-2026-12-28');
+  eq('已带日期后缀不重复拼接', ctx.composeVersionLabel('R2-2026-12-28', '2026-12-28T09:00'), 'R2-2026-12-28');
+  eq('空版本号→空', ctx.composeVersionLabel('', '2026-12-28'), '');
+  eq('无日期→仅版本号', ctx.composeVersionLabel('R2', ''), 'R2');
+  if (hasFn('versionBaseNo')) {
+    eq('去日期后缀', ctx.versionBaseNo('R2-2026-12-28'), 'R2');
+    eq('R0 保持原样', ctx.versionBaseNo('R0'), 'R0');
+  }
+  if (hasFn('nextVersionLabel')) {
+    eq('下一个版本号兼容新标识', ctx.nextVersionLabel({ versions: [{ version: 'R0' }, { version: 'R2-2026-12-28' }] }), 'R3');
+    eq('无版本时从 R1 起', ctx.nextVersionLabel({ versions: [] }), 'R1');
+  }
+}
 // ---------- recalcTaskEndDate ----------
 if (hasFn('recalcTaskEndDate') && hasFn('addWorkingDays')) {
   function mkTask(over) {
@@ -564,9 +579,18 @@ async function runAsyncTests() {
       await ctx.saveTaskVersion('t1');
       const t = memData.tasks[0];
       eq('升版后 plannedEndDate 为新版日期', t.plannedEndDate, '2026-12-23');
-      eq('升版后 currentVersion', t.currentVersion, 'R1');
+      eq('升版后 currentVersion（版本号+日期）', t.currentVersion, 'R1-2026-12-22');
       eq('升版预期事项数量', memData.tempItems.length, 1);
       eq('升版预期事项日期 = 新版计划完成日期', memData.tempItems[0].date, '2026-12-23');
+      eq('升版预期事项归属版本 = 版本号+日期', memData.tempItems[0].version, 'R1-2026-12-22');
+      eq('版本记录 date 保留事件时间', t.versions[1].date, '2026-12-22T17:43');
+      // 允许相同版本号在不同日期重复使用（组合不重复）
+      fields.mVerNo = { value: 'R1' };
+      fields.mVerDate = { value: '2026-12-25T09:00' };
+      fields.mVerEnd = { value: '2026-12-26' };
+      await ctx.saveTaskVersion('t1');
+      eq('同版本号不同日期可再次升版', t.currentVersion, 'R1-2026-12-25');
+      eq('版本记录数', t.versions.length, 3);
     } finally {
       ctx.loadData = origLoad; ctx.saveData = origSave;
       ctx.document.getElementById = origGet; ctx.hasArchivePath = origHasArch;
