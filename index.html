@@ -2329,7 +2329,7 @@ function jumpToProject(project) {
     let el = null;
     try { el = document.querySelector('.project-group[data-project="' + CSS.escape(project) + '"]'); } catch (e) {}
     if (!el) { showToast('当前筛选条件下看不到「' + project + '」'); return; }
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.scrollIntoView({ block: 'start' });
     el.classList.add('flash');
     setTimeout(() => el.classList.remove('flash'), 1600);
   }, 60);
@@ -2741,7 +2741,7 @@ function jumpToTaskFromTemp(itemId) {
   setTimeout(function () {
     const row = document.querySelector('tr[data-task-id="' + tid + '"]');
     if (!row) { showToast('当前筛选条件下看不到「' + task.taskName + '」'); return; }
-    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.scrollIntoView({ block: 'center' });
     row.classList.add('task-row-flash');
     setTimeout(() => row.classList.remove('task-row-flash'), 1600);
   }, 80);
