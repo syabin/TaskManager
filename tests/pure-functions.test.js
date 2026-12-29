@@ -624,6 +624,57 @@ async function runAsyncTests() {
       ctx.showToast = origToast; ctx.closeModal = origClose; ctx.renderTasks = origRender;
     }
   }
+  if (hasFn('deleteAttachmentFile')) {
+    const origResolve = ctx.resolveArchiveDir, origFind = ctx.ghFindArchiveDirById;
+    try {
+      // 目录整个不存在（resolveArchiveDir 与按 ID 回查都找不到）→ 记录仍要清掉
+      ctx.resolveArchiveDir = async () => null;
+      ctx.ghFindArchiveDirById = async () => null;
+      const it1 = { id: 'd1', date: '2026-12-07T09:44', attachments: [{ name: 'image.png', size: 1 }, { name: 'keep.pdf', size: 2 }] };
+      const r1 = await ctx.deleteAttachmentFile(it1, 'image.png');
+      eq('目录缺失时仍移除附件记录', it1.attachments.map(a => a.name), ['keep.pdf']);
+      eq('目录缺失时 removedFromDisk=false', r1, { removedFromDisk: false });
+      // 标准目录名对不上，但按 ID 回查能找到真实目录 → 磁盘文件也删掉
+      let removedArgs = [];
+      ctx.resolveArchiveDir = async () => null;
+      ctx.ghFindArchiveDirById = async () => ({ name: 'old', handle: { removeEntry: async (n) => { removedArgs.push(n); } } });
+      const it2 = { id: 'd2', attachments: [{ name: 'image.png' }] };
+      const r2 = await ctx.deleteAttachmentFile(it2, 'image.png');
+      eq('回查目录删除磁盘文件', removedArgs, ['image.png']);
+      eq('回查目录 removedFromDisk=true', r2, { removedFromDisk: true });
+      eq('回查目录后元数据清空', it2.attachments.length, 0);
+      // 文件已不在（removeEntry 抛错）→ 元数据照常清理
+      ctx.resolveArchiveDir = async () => ({ name: 'std', handle: { removeEntry: async () => { throw new Error('NotFoundError'); } } });
+      const it3 = { id: 'd3', attachments: [{ name: 'image.png' }, { name: 'b.png' }] };
+      const r3 = await ctx.deleteAttachmentFile(it3, 'image.png');
+      eq('磁盘删除失败仍清理元数据', it3.attachments.map(a => a.name), ['b.png']);
+      eq('磁盘删除失败 removedFromDisk=false', r3, { removedFromDisk: false });
+    } finally {
+      ctx.resolveArchiveDir = origResolve; ctx.ghFindArchiveDirById = origFind;
+    }
+  }
+  if (hasFn('ghCleanMissingAttachments')) {
+    const origLoad = ctx.loadData, origSave = ctx.saveData, origScan = ctx.ghScanArchiveIssues, origToast = ctx.showToast, origIssues = ctx._archiveIssues;
+    try {
+      let mem = {
+        tasks: [], deliveryItems: [{ id: 'd1', attachments: [{ name: 'image.png' }] }],
+        tempItems: [{ id: 't1', attachments: [{ name: 'ok.png' }, { name: 'image.png' }] }], holidays: []
+      };
+      ctx.loadData = () => JSON.parse(JSON.stringify(mem));
+      ctx.saveData = (d) => { mem = JSON.parse(JSON.stringify(d)); return true; };
+      ctx.ghScanArchiveIssues = async () => {};
+      ctx.showToast = () => {};
+      ctx._archiveIssues = { dirs: [], files: [
+        { label: '交付件', kind: 'delivery', itemId: 'd1', names: ['image.png'], dirGone: true },
+        { label: '临时', kind: 'temp', itemId: 't1', names: ['image.png'] }
+      ] };
+      await ctx.ghCleanMissingAttachments();
+      eq('清理交付件缺失附件记录', mem.deliveryItems[0].attachments.length, 0);
+      eq('清理临时事项缺失附件记录（保留正常附件）', mem.tempItems[0].attachments.map(a => a.name), ['ok.png']);
+    } finally {
+      ctx.loadData = origLoad; ctx.saveData = origSave; ctx.ghScanArchiveIssues = origScan; ctx.showToast = origToast; ctx._archiveIssues = origIssues;
+    }
+  }
 }
 
 runAsyncTests().then(() => {

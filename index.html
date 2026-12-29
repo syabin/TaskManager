@@ -1506,18 +1506,35 @@ async function openAttachment(item, filename) {
 }
 
 // Delete a single attachment file from disk and metadata
+// 磁盘文件可能已经不存在（目录被改名/移动/删除，或尚未重新授权）：
+// 此时仍必须把 item.attachments 里的记录清掉，否则会留下删不掉的「幽灵附件」。
+// 返回 { removedFromDisk }：磁盘文件是否真的删掉了（不影响元数据清理）。
 async function deleteAttachmentFile(item, filename) {
+  var removedFromDisk = false;
   var dir = await resolveArchiveDir(item, false);
-  if (!dir) return;
-  try {
-    await dir.handle.removeEntry(filename);
-  } catch (e) {
-    console.warn('Failed to delete file from disk:', e);
+  if (!dir) {
+    // 标准目录名找不到 → 按事项 ID 回查真实目录（事项日期改过时目录名会对不上）
+    try { dir = await ghFindArchiveDirById(item); } catch (e) { dir = null; }
+  }
+  if (dir) {
+    try {
+      await dir.handle.removeEntry(filename);
+      removedFromDisk = true;
+    } catch (e) {
+      // 文件本身已不在（或目录不可写），忽略；记录照常清理
+      console.warn('Failed to delete file from disk:', e);
+    }
   }
   // Update metadata
   if (item.attachments) {
     item.attachments = item.attachments.filter(function(a) { return a.name !== filename; });
   }
+  return { removedFromDisk: removedFromDisk };
+}
+
+// 删除附件后的统一提示：磁盘上没找到文件时明确说明只清了记录
+function attachmentDeletedToast(filename, res) {
+  showToast((res && res.removedFromDisk) ? ('已删除附件: ' + filename) : ('已删除附件记录: ' + filename + '（磁盘上未找到该文件）'), (res && res.removedFromDisk) ? undefined : 'info');
 }
 
 function deleteAttachmentById(tempId, filename) {
@@ -1525,9 +1542,9 @@ function deleteAttachmentById(tempId, filename) {
   var item = data.tempItems.find(function(t) { return t.id === tempId; });
   if (!item) return;
   if (!confirm('确定删除附件 "' + filename + '"？')) return;
-  deleteAttachmentFile(item, filename).then(function() {
+  deleteAttachmentFile(item, filename).then(function(res) {
     saveData(data);
-    showToast('已删除附件: ' + filename);
+    attachmentDeletedToast(filename, res);
     showTempItemDetail(tempId);
   });
 }
@@ -5066,9 +5083,9 @@ function removeExistingAttachment(tempId, filename) {
   var data = loadData();
   var item = data.tempItems.find(function(t) { return t.id === tempId; });
   if (!item) return;
-  deleteAttachmentFile(item, filename).then(function() {
+  deleteAttachmentFile(item, filename).then(function(res) {
     saveData(data);
-    showToast('已删除附件: ' + filename);
+    attachmentDeletedToast(filename, res);
     showTempForm(tempId);
   });
 }
@@ -6268,9 +6285,9 @@ function removeExistingDeliveryAttachment(deliveryId, filename) {
   var data = loadData();
   var item = data.deliveryItems.find(function(t) { return t.id === deliveryId; });
   if (!item) return;
-  deleteAttachmentFile(item, filename).then(function() {
+  deleteAttachmentFile(item, filename).then(function(res) {
     saveData(data);
-    showToast('已删除附件: ' + filename);
+    attachmentDeletedToast(filename, res);
     showDeliveryForm(deliveryId);
   });
 }
@@ -6356,9 +6373,9 @@ function deleteDeliveryAttachmentById(deliveryId, filename) {
   var item = data.deliveryItems.find(function(t) { return t.id === deliveryId; });
   if (!item) return;
   if (!confirm('确定删除附件 "' + filename + '"？')) return;
-  deleteAttachmentFile(item, filename).then(function() {
+  deleteAttachmentFile(item, filename).then(function(res) {
     saveData(data);
-    showToast('已删除附件: ' + filename);
+    attachmentDeletedToast(filename, res);
     showDeliveryItemDetail(deliveryId);
   });
 }
@@ -8097,7 +8114,7 @@ async function ghScanArchiveIssues() {
       if (dir) dirNameUsed = dir.name;
     }
     if (!dir) {
-      files.push({ label: e.item.description || e.item.id, kind: e.kind, names: atts.map(a => a.name), actual: [], dirGone: true });
+      files.push({ label: e.item.description || e.item.id, kind: e.kind, itemId: e.item.id, names: atts.map(a => a.name), actual: [], dirGone: true });
       continue;
     }
     if (dirNameUsed !== standard) dirs.push({ item: e.item, kind: e.kind, oldName: dirNameUsed, newName: standard });
@@ -8108,7 +8125,7 @@ async function ghScanArchiveIssues() {
       console.warn('读取附件目录内容失败:', dirNameUsed, err3);
     }
     const missing = atts.filter(a => !actual.includes(a.name));
-    if (missing.length) files.push({ label: e.item.description || e.item.id, kind: e.kind, names: missing.map(a => a.name), actual: actual });
+    if (missing.length) files.push({ label: e.item.description || e.item.id, kind: e.kind, itemId: e.item.id, names: missing.map(a => a.name), actual: actual });
   }
 
   _archiveIssues = { dirs: dirs, files: files };
@@ -8141,6 +8158,7 @@ function renderArchiveRepairResult() {
       <div style="max-height:150px; overflow-y:auto; font-size:12px; color:#666;">
         ${files.map(f => `<div>「${escAttr(String(f.label).slice(0, 20))}」缺失：${escAttr(f.names.join('、'))}${f.dirGone ? '（整个目录都不存在）' : (f.actual.length ? `<br>目录内现有：${escAttr(f.actual.join('、'))}` : '')}</div>`).join('')}
       </div>
+      <button class="btn btn-danger btn-sm" style="margin-top:8px;" onclick="ghCleanMissingAttachments()">清理这些缺失的附件记录</button>
     </div>`;
   }
   box.innerHTML = html;
@@ -8172,6 +8190,27 @@ async function ghRepairAllArchiveDirs() {
   }
   await ghScanArchiveIssues();
   showToast(`修复完成：改名 ${ok} 个${copied ? `，复制 ${copied} 个` : ''}${fail ? `，失败 ${fail} 个` : ''}`);
+}
+
+// 清理「磁盘上已找不到」的附件记录（只删数据里的附件条目，不动任务/延期，也不删磁盘文件）
+async function ghCleanMissingAttachments() {
+  const files = (_archiveIssues.files || []).filter(f => f && f.itemId && f.names && f.names.length);
+  if (!files.length) { showToast('没有需要清理的缺失附件记录'); return; }
+  const total = files.reduce((n, f) => n + f.names.length, 0);
+  if (!confirm(`确定清理这 ${files.length} 个事项里的 ${total} 条缺失附件记录吗？\n（磁盘上已找不到对应文件，只移除数据中的附件条目；任务、延期记录不受影响）`)) return;
+  const data = loadData();
+  let removed = 0;
+  files.forEach(function (f) {
+    const list = f.kind === 'delivery' ? (data.deliveryItems || []) : (data.tempItems || []);
+    const item = list.find(x => x && x.id === f.itemId);
+    if (!item || !item.attachments) return;
+    const before = item.attachments.length;
+    item.attachments = item.attachments.filter(a => f.names.indexOf(a.name) < 0);
+    removed += before - item.attachments.length;
+  });
+  if (removed) saveData(data);
+  await ghScanArchiveIssues();
+  showToast(removed ? `已清理 ${removed} 条缺失的附件记录` : '没有可清理的附件记录');
 }
 
 // 清理「远端有、本地已不存在」的附件（本地删除后仓库里的旧文件不会自动删，需显式确认）
