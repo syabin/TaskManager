@@ -914,7 +914,7 @@ try {
 <script>
 // ====== Data Layer ======
 const STORAGE_KEY = 'task-temp-manager';
-const PROJECT_ATTRS = ['售前', '售中', '售后'];
+const PROJECT_ATTRS = ['售前', '售中', '售后', '归档'];
 const PROJECT_ATTR_FILTERS = ['未设置'].concat(PROJECT_ATTRS);
 
 // 统一 HTML 转义：文本节点与带引号的属性值都安全（含单引号、反引号）
@@ -9170,7 +9170,7 @@ function showBatchImport() {
       <strong>示例（无表头，按固定顺序）：</strong><br>
       <code>PRJ-001,需求管理平台,前端开发,2024-06-10,2024-06-25,进行中</code><br><br>
       <strong>状态可选值：</strong>未开始 / 进行中 / 已完成 / 已延期 / 暂停（默认"未开始"）<br>
-      提示：项目属性（售前/售中/售后）不在导入范围，导入后请在项目标题右侧的下拉中手动设置。
+      提示：项目属性（售前/售中/售后/归档）不在导入范围，导入后请在项目标题右侧的下拉中手动设置。
     </div>
     <div id="importHelpJSON" class="import-format-help" style="display:none;">
       <strong>JSON 格式说明：</strong><br>
@@ -9564,7 +9564,7 @@ function showBatchSupplement() {
       <strong>示例（无表头，按固定顺序）：</strong><br>
       <code>PRJ-001,需求管理平台,前端开发,2024-06-10,2024-06-25,进行中</code><br><br>
       <strong>状态可选值：</strong>未开始 / 进行中 / 已完成 / 已延期 / 暂停（默认"未开始"）<br>
-      提示：项目属性（售前/售中/售后）不在导入范围，导入后请在项目标题右侧的下拉中手动设置。
+      提示：项目属性（售前/售中/售后/归档）不在导入范围，导入后请在项目标题右侧的下拉中手动设置。
     </div>
     <div id="importHelpJSON" class="import-format-help" style="display:none;">
       <strong>JSON 格式说明：</strong><br>
