@@ -999,6 +999,19 @@ function loadData() {
       t.versions.forEach(v => { if (typeof v.unplanned !== 'boolean') v.unplanned = t.unplanned === true; });
       if (!t.currentVersion) t.currentVersion = 'R0';
     });
+    // 清理「所属版本已被删除」的预期临时事项（旧版本删版时没清干净留下的孤儿），
+    // 避免删版后还残留一条计划外预期事项；已发生（done）的事项属于实操记录，保留不动。
+    try {
+      const _validVers = {};
+      (data.tasks || []).forEach(t => { _validVers[t.id] = new Set((t.versions || []).map(v => v.version)); });
+      data.tempItems = (data.tempItems || []).filter(it => {
+        if (!it || !it.sourceTaskId || it.status !== 'planned') return true;
+        const set = _validVers[it.sourceTaskId];
+        if (!set) return true;                          // 来源任务本身不存在：不在此处理
+        const ver = it.version || 'R0';
+        return set.has(ver);
+      });
+    } catch (e) {}
     // 年份异常（如 0001-12-23T10:00）的历史脏数据自动修复为当前年份，避免日期显示/编辑成 0001 年
     _brokenDateRepairCount = repairBrokenDates(data);
     return data;
@@ -2609,6 +2622,21 @@ function clearUnplannedExpectedItem(data, task, version) {
   });
 }
 
+// 找任务当前「有效」的计划外预期临时事项：仅当任务当前版本仍标为计划外、事项未被取消计划外
+// （unplanned !== false）、属于当前版本且仍是预期状态（planned）时才算。
+// 取消勾选计划外（事项变成「计划已调整」）或删掉对应版本后返回 null，
+// 避免「标记完成」等窗口还提示「计划外任务」。
+function findPlannedUnplannedItem(data, task) {
+  if (!data || !task || task.unplanned !== true) return null;
+  const curVer = task.currentVersion || 'R0';
+  return (data.tempItems || []).find(it =>
+    it.sourceTaskId === task.id &&
+    it.status === 'planned' &&
+    it.unplanned !== false &&
+    (it.version || 'R0') === curVer
+  ) || null;
+}
+
 // 判断一条延期记录是否由某条临时事项产生：
 // 既可能直接挂在事件本身，也可能挂在事件为某个已完成任务生成的那条计划外事项上。
 function recordCausedByTempEvent(data, record, eventId) {
@@ -2972,7 +3000,8 @@ function completeTask(id) {
   const task = data.tasks.find(t => t.id === id);
   if (!task) return;
   // 计划外任务：关联的「预期临时事项」在完成时一并转为已发生（补填实操时长）
-  const plannedItem = (data.tempItems || []).find(it => it.sourceTaskId === id && it.status === 'planned');
+  // 只认当前版本仍有效、且未被取消计划外的预期事项（取消过计划外 / 删过版本后不再提示）
+  const plannedItem = findPlannedUnplannedItem(data, task);
   const html = `
     <div class="modal-header">
       <h3>标记完成 - ${esc(task.taskName)}</h3>
@@ -3013,7 +3042,8 @@ function completeTask(id) {
 // 保存后由 saveTempItem 自动转正并应用延期，再回到完成弹窗
 function openUnplannedItemEditor(taskId) {
   const data = loadData();
-  const item = (data.tempItems || []).find(it => it.sourceTaskId === taskId && it.status === 'planned');
+  const task = data.tasks.find(t => t.id === taskId);
+  const item = findPlannedUnplannedItem(data, task);
   if (!item) { showToast('未找到该任务关联的预期临时事项', 'error'); return; }
   closeModal();
   _pendingCompleteTaskId = taskId;
@@ -3721,12 +3751,10 @@ function saveTaskVersionEdit(taskId, version) {
   if (verUnplannedEditEl) {
     v.unplanned = !!verUnplannedEditEl.checked;
     v.unplannedAdjusted = !v.unplanned;
-    // 当前版本的计划外标记同时反映到任务级，并同步其预期事项
-    if (v.version === task.currentVersion) {
-      task.unplanned = v.unplanned;
-      if (v.unplanned) ensureUnplannedExpectedItem(data, task, v.version);
-      else clearUnplannedExpectedItem(data, task, v.version);
-    }
+    // 当前版本的计划外标记同时反映到任务级；该版本的预期事项同步勾选状态
+    if (v.version === task.currentVersion) task.unplanned = v.unplanned;
+    if (v.unplanned) ensureUnplannedExpectedItem(data, task, v.version, v.plannedEndDate);
+    else clearUnplannedExpectedItem(data, task, v.version);
   }
   // 同步版本切换记录的说明/基线
   (task.delayRecords || []).forEach(r => {
@@ -3759,6 +3787,13 @@ function deleteTaskVersion(taskId, version) {
     if (r.version === version) return false;
     return true;
   });
+  // 该版本自动生成的预期临时事项（status='planned'）随版本一起删除，
+  // 否则删版后会残留一条没有归属的「计划外」预期事项（还会被当成当前版本的待办提示）
+  const orphanPlanned = (data.tempItems || []).filter(it => it.sourceTaskId === task.id && it.status === 'planned' && (it.version || 'R0') === version);
+  if (orphanPlanned.length) {
+    data.tempItems = (data.tempItems || []).filter(it => orphanPlanned.indexOf(it) < 0);
+    orphanPlanned.forEach(it => { try { deleteAttachmentsFolder(it).catch(function () {}); } catch (e) {} });
+  }
   // 回退当前版本到最后一个版本
   const last = task.versions[task.versions.length - 1];
   task.currentVersion = last ? last.version : 'R0';

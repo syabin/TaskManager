@@ -675,6 +675,106 @@ async function runAsyncTests() {
       ctx.loadData = origLoad; ctx.saveData = origSave; ctx.ghScanArchiveIssues = origScan; ctx.showToast = origToast; ctx._archiveIssues = origIssues;
     }
   }
+  // ---------- 取消计划外 / 删除新版本后不再提示「计划外任务」 ----------
+  if (hasFn('findPlannedUnplannedItem')) {
+    const tOn = { id: 't1', currentVersion: 'R1-2026-12-29', unplanned: true };
+    const d = { tempItems: [
+      { id: 'a', sourceTaskId: 't1', status: 'planned', unplanned: true, version: 'R1-2026-12-29' },
+      { id: 'b', sourceTaskId: 't1', status: 'planned', unplanned: true, version: 'R0' },
+      { id: 'c', sourceTaskId: 't1', status: 'planned', unplanned: false, unplannedAdjusted: true, version: 'R1-2026-12-29' },
+      { id: 'd', sourceTaskId: 't1', status: 'done', unplanned: true, version: 'R1-2026-12-29' },
+    ] };
+    eq('当前版本有效计划外事项', (ctx.findPlannedUnplannedItem(d, tOn) || {}).id, 'a');
+    eq('任务取消计划外后返回空', ctx.findPlannedUnplannedItem(d, { id: 't1', currentVersion: 'R1-2026-12-29', unplanned: false }), null);
+    eq('事项取消计划外（计划已调整）不算', ctx.findPlannedUnplannedItem({ tempItems: [{ id: 'x', sourceTaskId: 't1', status: 'planned', unplanned: false, version: 'R1-2026-12-29' }] }, tOn), null);
+    eq('已删除旧版本的残留事项不算', ctx.findPlannedUnplannedItem({ tempItems: [{ id: 'y', sourceTaskId: 't1', status: 'planned', unplanned: true, version: 'R2-2026-12-30' }] }, tOn), null);
+    eq('R0 无 version 字段的老数据可匹配', (ctx.findPlannedUnplannedItem({ tempItems: [{ id: 'w', sourceTaskId: 't1', status: 'planned', unplanned: true }] }, { id: 't1', currentVersion: 'R0', unplanned: true }) || {}).id, 'w');
+  }
+  if (hasFn('loadData')) {
+    const prev = ctx.localStorage.getItem('task-temp-manager');
+    try {
+      ctx.localStorage.setItem('task-temp-manager', JSON.stringify({
+        tasks: [{ id: 't1', projectName: 'P', taskName: 'T', startDate: '2026-12-01', plannedEndDate: '2026-12-31', status: '进行中', currentVersion: 'R0', unplanned: true, delayRecords: [], pauseRecords: [], versions: [{ version: 'R0', plannedEndDate: '2026-12-31', unplanned: true }] }],
+        tempItems: [
+          { id: 'keep', sourceTaskId: 't1', status: 'planned', version: 'R0', description: 'ok' },
+          { id: 'orphan', sourceTaskId: 't1', status: 'planned', version: 'R1-2026-12-29', description: 'deleted version' },
+          { id: 'done', sourceTaskId: 't1', status: 'done', version: 'R1-2026-12-29', description: 'history' },
+          { id: 'manual', status: 'planned', description: 'manual no source' }
+        ], deliveryItems: [], holidays: []
+      }));
+      const loaded = ctx.loadData();
+      eq('loadData 清理已删版本的孤儿预期事项（保留当前版本/已发生/无来源）', loaded.tempItems.map(x => x.id), ['keep', 'done', 'manual']);
+    } finally {
+      if (prev === null) ctx.localStorage.removeItem('task-temp-manager'); else ctx.localStorage.setItem('task-temp-manager', prev);
+    }
+  }
+  if (hasFn('completeTask')) {
+    const origLoad = ctx.loadData, origOpen = ctx.openModal;
+    try {
+      let captured = '';
+      ctx.openModal = (html) => { captured = html; };
+      const mkTask = (unplanned) => ({ id: 't1', taskName: '布局图', status: '进行中', unplanned, currentVersion: 'R1-2026-12-29', plannedEndDate: '2026-12-31', versions: [] });
+      const items = (unplanned) => [{ id: 'a', sourceTaskId: 't1', status: 'planned', unplanned, version: 'R1-2026-12-29', description: '[计划外] X 布局图' }];
+      ctx.loadData = () => ({ tasks: [mkTask(false)], tempItems: items(true) });
+      ctx.completeTask('t1');
+      check('取消计划外后标记完成不显示计划外提示', !/计划外任务/.test(captured), captured.slice(0, 160));
+      ctx.loadData = () => ({ tasks: [mkTask(true)], tempItems: items(true) });
+      ctx.completeTask('t1');
+      check('计划外+有效预期事项时正常显示提示', /计划外任务/.test(captured), '');
+      ctx.loadData = () => ({ tasks: [mkTask(true)], tempItems: items(false) });
+      ctx.completeTask('t1');
+      check('预期事项已「计划已调整」时不显示提示', !/计划外任务/.test(captured), '');
+      ctx.loadData = () => ({ tasks: [mkTask(true)], tempItems: [{ id: 'a', sourceTaskId: 't1', status: 'planned', unplanned: true, version: 'R2-2026-12-30', description: '[计划外] X 布局图' }] });
+      ctx.completeTask('t1');
+      check('只剩旧版本残留事项时不显示提示', !/计划外任务/.test(captured), '');
+    } finally { ctx.loadData = origLoad; ctx.openModal = origOpen; }
+  }
+  if (hasFn('deleteTaskVersion')) {
+    const origLoad = ctx.loadData, origSave = ctx.saveData, origConfirm = ctx.confirm, origClose = ctx.closeModal, origToast = ctx.showToast, origRender = ctx.renderTasks, origDelFolder = ctx.deleteAttachmentsFolder;
+    try {
+      let mem = {
+        tasks: [{ id: 't1', projectName: 'P', taskName: '布局图', startDate: '2026-12-01', plannedEndDate: '2026-12-31', status: '进行中', unplanned: true, currentVersion: 'R1-2026-12-29', delayRecords: [{ id: 'r1', type: 'version', version: 'R1-2026-12-29' }, { id: 'r2', type: 'delay', version: 'R1-2026-12-29' }, { id: 'r3', type: 'complete', date: '2026-12-10' }], pauseRecords: [], versions: [{ version: 'R0', plannedEndDate: '2026-12-20', unplanned: false }, { version: 'R1-2026-12-29', plannedEndDate: '2026-12-31', unplanned: true }] }],
+        tempItems: [
+          { id: 'a', sourceTaskId: 't1', status: 'planned', unplanned: true, version: 'R1-2026-12-29' },
+          { id: 'b', sourceTaskId: 't1', status: 'done', unplanned: true, version: 'R1-2026-12-29' },
+          { id: 'c', sourceTaskId: 't1', status: 'planned', unplanned: true, version: 'R0' },
+        ], deliveryItems: [], holidays: []
+      };
+      ctx.loadData = () => mem; ctx.saveData = (d) => { mem = d; return true; };
+      ctx.confirm = () => true; ctx.closeModal = () => {}; ctx.showToast = () => {}; ctx.renderTasks = () => {};
+      ctx.deleteAttachmentsFolder = async () => {};
+      await ctx.deleteTaskVersion('t1', 'R1-2026-12-29');
+      const t = mem.tasks[0];
+      eq('删除版本后当前版本回退', t.currentVersion, 'R0');
+      eq('删除版本后任务计划外标记回退', t.unplanned, false);
+      eq('该版本预期事项随版本删除（已发生的保留）', mem.tempItems.map(x => x.id), ['b', 'c']);
+      check('该版本延期记录移除', t.delayRecords.every(r => r.version !== 'R1-2026-12-29'), t.delayRecords);
+    } finally {
+      ctx.loadData = origLoad; ctx.saveData = origSave; ctx.confirm = origConfirm; ctx.closeModal = origClose;
+      ctx.showToast = origToast; ctx.renderTasks = origRender; ctx.deleteAttachmentsFolder = origDelFolder;
+    }
+  }
+  if (hasFn('saveTaskVersionEdit')) {
+    const origLoad = ctx.loadData, origSave = ctx.saveData, origClose = ctx.closeModal, origToast = ctx.showToast, origRender = ctx.renderTasks, origGet = ctx.document.getElementById;
+    try {
+      let mem = {
+        tasks: [{ id: 't1', projectName: 'P', taskName: '布局图', startDate: '2026-12-01', plannedEndDate: '2026-12-31', status: '进行中', unplanned: true, currentVersion: 'R1-2026-12-29', delayRecords: [], pauseRecords: [], versions: [{ version: 'R0', date: '2026-12-01', plannedEndDate: '2026-12-20', unplanned: false }, { version: 'R1-2026-12-29', date: '2026-12-29', plannedEndDate: '2026-12-31', unplanned: true }] }],
+        tempItems: [{ id: 'a', sourceTaskId: 't1', status: 'planned', unplanned: true, version: 'R1-2026-12-29', description: '[计划外] P 布局图' }],
+        deliveryItems: [], holidays: []
+      };
+      const fields = { mVerEditDate: { value: '2026-12-29' }, mVerEditEnd: { value: '2026-12-31' }, mVerEditNote: { value: '' }, mVerEditUnplanned: { checked: false } };
+      ctx.loadData = () => mem; ctx.saveData = (d) => { mem = d; return true; };
+      ctx.closeModal = () => {}; ctx.showToast = () => {}; ctx.renderTasks = () => {};
+      ctx.document.getElementById = (id) => fields[id] || null;
+      await ctx.saveTaskVersionEdit('t1', 'R1-2026-12-29');
+      eq('编辑版本取消计划外→任务标记同步', mem.tasks[0].unplanned, false);
+      eq('编辑版本取消计划外→该版预期事项变「计划已调整」', [mem.tempItems[0].unplanned, mem.tempItems[0].unplannedAdjusted], [false, true]);
+      check('取消后不再被当成有效计划外事项', ctx.findPlannedUnplannedItem(mem, mem.tasks[0]) === null, '');
+    } finally {
+      ctx.loadData = origLoad; ctx.saveData = origSave; ctx.closeModal = origClose; ctx.showToast = origToast;
+      ctx.renderTasks = origRender; ctx.document.getElementById = origGet;
+    }
+  }
 }
 
 runAsyncTests().then(() => {
