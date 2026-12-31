@@ -1077,6 +1077,17 @@ try {
 
   <div class="card" style="margin-top:16px;">
     <div class="card-header">
+      <span class="card-title">本地滚动快照</span>
+      <button class="btn btn-outline btn-sm" onclick="createSnapshotNow()" title="立即把当前数据存为一份快照">立即存一份</button>
+    </div>
+    <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+      每次修改前自动在本地保存快照，最多保留最近 10 份（自动快照约每 5 分钟最多一份；导入、清空、拉取覆盖、撤回、恢复快照前一定会另存一份）。快照只存在本机浏览器，不占 GitHub。
+    </p>
+    <div id="snapshotList" style="font-size:12px; color:var(--text-secondary);"></div>
+  </div>
+
+  <div class="card" style="margin-top:16px;">
+    <div class="card-header">
       <span class="card-title">GitHub 数据同步</span>
     </div>
     <p style="font-size:12px; color:var(--text-muted); margin-bottom:12px;">
@@ -1281,11 +1292,185 @@ function loadData() {
   }
 }
 
+// ===== 本地滚动快照（IndexedDB，最多保留最近 10 份，可一键恢复）=====
+// 数据含大量任务/事项，JSON 常达 1MB 以上，放 localStorage 会撞 5MB 配额，所以放 IndexedDB。
+const SNAP_DB_NAME = 'tm-snapshot-db';
+const SNAP_STORE = 'snapshots';
+const SNAP_MAX = 10;
+const SNAP_MIN_INTERVAL_MS = 5 * 60 * 1000; // 自动快照最小间隔：5 分钟最多一份（危险操作强制存）
+var _snapDbPromise = null;
+var _snapQueue = Promise.resolve();
+
+function openSnapshotDb() {
+  if (_snapDbPromise) return _snapDbPromise;
+  _snapDbPromise = new Promise(function (resolve, reject) {
+    if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB 不可用')); return; }
+    var req;
+    try { req = indexedDB.open(SNAP_DB_NAME, 1); } catch (e) { reject(e); return; }
+    req.onupgradeneeded = function (e) {
+      var db = e.target.result;
+      if (!db.objectStoreNames.contains(SNAP_STORE)) db.createObjectStore(SNAP_STORE, { keyPath: 'at' });
+    };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error || new Error('无法打开快照库')); };
+  });
+  _snapDbPromise.catch(function () { _snapDbPromise = null; });
+  return _snapDbPromise;
+}
+
+function snapReq(req) {
+  return new Promise(function (resolve, reject) {
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error); };
+  });
+}
+
+function snapTxDone(tx) {
+  return new Promise(function (resolve, reject) {
+    tx.oncomplete = function () { resolve(); };
+    tx.onerror = function () { reject(tx.error); };
+    tx.onabort = function () { reject(tx.error || new Error('事务中止')); };
+  });
+}
+
+function snapshotCounts(raw) {
+  try {
+    var d = JSON.parse(raw);
+    return {
+      tasks: (d.tasks || []).length,
+      temp: (d.tempItems || []).length,
+      delivery: (d.deliveryItems || []).length
+    };
+  } catch (e) { return { tasks: 0, temp: 0, delivery: 0 }; }
+}
+
+function fmtSnapshotTime(at) {
+  var d = new Date(at);
+  var p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+// 列出全部快照（按时间倒序，不含 raw 原文以省内存）
+async function listSnapshots() {
+  var db = await openSnapshotDb();
+  var tx = db.transaction(SNAP_STORE, 'readonly');
+  var all = await snapReq(tx.objectStore(SNAP_STORE).getAll());
+  return (all || []).map(function (s) {
+    return { at: s.at, reason: s.reason || '', tasks: s.tasks || 0, temp: s.temp || 0, delivery: s.delivery || 0, size: s.raw ? s.raw.length : 0 };
+  }).sort(function (a, b) { return b.at - a.at; });
+}
+
+async function getSnapshotByAt(at) {
+  var db = await openSnapshotDb();
+  var tx = db.transaction(SNAP_STORE, 'readonly');
+  return await snapReq(tx.objectStore(SNAP_STORE).get(Number(at)));
+}
+
+// 入队保存一份快照（串行执行，避免并发写交错）；raw 缺省取当前 localStorage 内容
+// force=true 时忽略时间间隔与去重（危险操作前/手动）；返回 Promise<boolean>
+function queueSnapshot(rawArg, reason, force) {
+  // 关键：raw 必须在调用当下同步取出（入队后数据可能已被改写，例如清空/覆盖/恢复）
+  var raw = (typeof rawArg === 'string' && rawArg) ? rawArg : null;
+  if (raw === null) { try { raw = localStorage.getItem(STORAGE_KEY); } catch (e) { raw = null; } }
+  _snapQueue = _snapQueue.then(function () { return doPushSnapshot(raw, reason, force); })
+    .catch(function (e) { console.warn('本地快照保存失败:', e); return false; });
+  return _snapQueue;
+}
+
+async function doPushSnapshot(rawArg, reason, force) {
+  try {
+    var raw = (typeof rawArg === 'string' && rawArg) ? rawArg : localStorage.getItem(STORAGE_KEY);
+    if (!raw) return false;
+    var db = await openSnapshotDb();
+    var rtx = db.transaction(SNAP_STORE, 'readonly');
+    var all = (await snapReq(rtx.objectStore(SNAP_STORE).getAll())) || [];
+    all.sort(function (a, b) { return a.at - b.at; });
+    var last = all.length ? all[all.length - 1] : null;
+    if (last && last.raw === raw) return false;                       // 内容完全一样，不重复存
+    if (!force && last && (Date.now() - last.at) < SNAP_MIN_INTERVAL_MS) return false;
+    var meta = snapshotCounts(raw);
+    var at = Math.max(Date.now(), (last ? last.at : 0) + 1);
+    var rec = { at: at, reason: reason || '修改前', raw: raw, tasks: meta.tasks, temp: meta.temp, delivery: meta.delivery };
+    var wtx = db.transaction(SNAP_STORE, 'readwrite');
+    var st = wtx.objectStore(SNAP_STORE);
+    st.put(rec);
+    var keep = all.length + 1;
+    while (keep > SNAP_MAX) { st.delete(all.shift().at); keep--; }
+    await snapTxDone(wtx);
+    return true;
+  } catch (e) { console.warn('本地快照保存失败:', e); return false; }
+}
+
+async function renderSnapshotList() {
+  var box = document.getElementById('snapshotList');
+  if (!box) return;
+  box.innerHTML = '<span style="color:var(--text-muted);">正在读取快照…</span>';
+  var list;
+  try { list = await listSnapshots(); }
+  catch (e) {
+    box.innerHTML = '<span style="color:#b32631;">无法读取本地快照（浏览器不支持或禁用了本地数据库 IndexedDB）</span>';
+    return;
+  }
+  if (!list.length) {
+    box.innerHTML = '<span style="color:var(--text-muted);">还没有快照。修改数据后会自动保存，也可以点右上角「立即存一份」。</span>';
+    return;
+  }
+  box.innerHTML = list.map(function (s) {
+    return '<div class="snap-row" style="display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid var(--border-light); flex-wrap:wrap;">'
+      + '<span style="font-variant-numeric:tabular-nums; color:var(--text);">' + esc(fmtSnapshotTime(s.at)) + '</span>'
+      + '<span class="att-state att-state-local">' + esc(s.reason || '快照') + '</span>'
+      + '<span style="color:var(--text-muted);">' + s.tasks + ' 任务 / ' + s.temp + ' 临时事项 / ' + s.delivery + ' 交付件</span>'
+      + '<span style="margin-left:auto; display:inline-flex; gap:6px;">'
+      + '<button class="btn btn-outline btn-sm" onclick="restoreSnapshotById(' + s.at + ')">恢复</button>'
+      + '<button class="btn btn-danger btn-sm" onclick="deleteSnapshotById(' + s.at + ')">删除</button>'
+      + '</span></div>';
+  }).join('');
+}
+
+async function createSnapshotNow() {
+  var ok = await queueSnapshot(null, '手动快照', true);
+  if (ok) showToast('已保存一份本地快照');
+  else showToast('未新增快照：当前数据与最近一份相同，或浏览器不支持本地快照', 'info');
+  renderSnapshotList();
+}
+
+async function deleteSnapshotById(at) {
+  if (!confirm('删除 ' + fmtSnapshotTime(Number(at)) + ' 的这份快照？')) return;
+  try {
+    var db = await openSnapshotDb();
+    var tx = db.transaction(SNAP_STORE, 'readwrite');
+    tx.objectStore(SNAP_STORE).delete(Number(at));
+    await snapTxDone(tx);
+    showToast('已删除该快照');
+  } catch (e) { showToast('删除快照失败：' + ((e && e.message) || '未知错误'), 'error'); }
+  renderSnapshotList();
+}
+
+async function restoreSnapshotById(at) {
+  var snap;
+  try { snap = await getSnapshotByAt(at); }
+  catch (e) { showToast('读取快照失败：' + ((e && e.message) || '未知错误'), 'error'); return; }
+  if (!snap || !snap.raw) { showToast('该快照已不存在，请刷新列表后重试', 'error'); renderSnapshotList(); return; }
+  if (!confirm('恢复到 ' + fmtSnapshotTime(snap.at) + ' 的快照？\n\n快照内容：' + snap.tasks + ' 条任务、' + snap.temp + ' 条临时事项、' + snap.delivery + ' 条交付件更新。\n当前数据会先自动另存为一份快照（可再恢复回来），恢复后页面将刷新。')) return;
+  // 恢复前先把当前数据存一份，防止恢复错了回不来
+  try { await queueSnapshot(null, '恢复快照前', true); } catch (e) {}
+  try {
+    localStorage.setItem(STORAGE_KEY, snap.raw);
+  } catch (e) {
+    showToast('恢复失败：本地存储不可用或空间不足', 'error');
+    return;
+  }
+  showToast('已恢复到该快照，页面即将刷新…');
+  setTimeout(function () { try { location.reload(); } catch (e) {} }, 400);
+}
+
 function saveData(data) {
   // 撤销快照：记录操作前状态（所有经 saveData 的写操作均可撤回）
   let pushedSnapshot = false;
+  let prevRawForSnap = null;
   try {
     const prevRaw = localStorage.getItem(STORAGE_KEY);
+    prevRawForSnap = prevRaw;
     if (prevRaw) {
       undoStack.push({ time: Date.now(), data: JSON.parse(prevRaw) });
       if (undoStack.length > 30) undoStack.shift();
@@ -1305,6 +1490,8 @@ function saveData(data) {
   }
   _dataEpoch++;
   updateDataStatus();
+  // 本地滚动快照：每次修改成功落盘后，把修改前的状态存一份（自动快照 5 分钟最多一份，内容相同不重复存）
+  try { if (prevRawForSnap) queueSnapshot(prevRawForSnap, '修改前', false); } catch (e) {}
   // 数据变更后按最新的事项开始时间/处理时长重新分摊趋势图（≤4h 记当日；>4h 首日容量取决于开始时间）
   try {
     var _hmTab = document.getElementById('tab-heatmap');
@@ -1355,6 +1542,7 @@ let undoStack = [];
 function undoLastAction() {
   if (!undoStack.length) { showToast('没有可撤回的操作', 'info'); return; }
   const snap = undoStack.pop();
+  try { queueSnapshot(null, '撤回前', true); } catch (e) {}
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snap.data));
   } catch (e) {
@@ -2393,7 +2581,7 @@ function switchTab(name) {
   if (name === 'delays' && _tabRenderedEpoch.delays !== _dataEpoch) { renderDelayItems(); rendered = true; }
   if (name === 'heatmap' && _tabRenderedEpoch.heatmap !== _dataEpoch) { renderHeatmap(); rendered = true; }
   if (name === 'review' && _tabRenderedEpoch.review !== _dataEpoch) { renderReview(); rendered = true; }
-  if (name === 'data') { updateDataStatus(); ghLoadConfig(); }
+  if (name === 'data') { updateDataStatus(); ghLoadConfig(); try { renderSnapshotList(); } catch (e) {} }
   // 缩放是全局统一系数：只在有内容重渲染时异步重算（rAF 合并）；
   // 切换标签本身不再同步测量全部标签页（原先每次切换都要强制布局，点击会卡一下）
   if (rendered) { try { scheduleAutoZoom(); } catch (e) {} }
@@ -8523,6 +8711,8 @@ function applyJsonImport(mode) {
   const imported = _pendingJsonImport;
   if (!imported) return;
   _pendingJsonImport = null;
+  // 导入（覆盖/合并）前强制留一份快照
+  try { queueSnapshot(null, '导入前', true); } catch (e) {}
   const data = loadData();
   if (mode === 'overwrite') {
     clearSessionAdded();
@@ -8575,6 +8765,8 @@ function clearAllData() {
 }
 
 function executeClearAllData() {
+  // 清空前强制留一份快照
+  try { queueSnapshot(null, '清空数据前', true); } catch (e) {}
   // 所有数据字段一并清空（不能漏 deliveryItems / projectAttrs / projectOrder）
   saveData({ tasks: [], tempItems: [], deliveryItems: [], projectAttrs: {}, projectOrder: [], holidays: [] });
   _visibleProjects = null;
@@ -9688,6 +9880,7 @@ async function ghPull() {
     }
     if (!obj || !Array.isArray(obj.tasks)) throw new Error('远端文件结构异常（缺少 tasks 数组），已中止覆盖');
     clearSessionAdded(); // 整体覆盖后不再保留旧的新增置底标记
+    try { queueSnapshot(null, '拉取覆盖前', true); } catch (e) {}
     saveData(obj); // 经 saveData 写入，落在撤回栈内，可撤回
     let attNote = '', attDetails = '';
     if (cfg.syncAttachments) {
