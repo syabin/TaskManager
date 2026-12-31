@@ -890,6 +890,9 @@ try {
         <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; font-weight:400; color:var(--text);">
           <input type="checkbox" id="hideCompletedProjects" checked onchange="onHideCompletedChange()"> 隐藏已完成项目
         </label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; font-weight:400; color:var(--text);" title="项目属性为「归档」的项目默认不在任务列表和左侧导航显示；筛选项目属性选「归档」或取消勾选此项即可查看">
+          <input type="checkbox" id="hideArchivedProjects" checked onchange="onHideArchivedChange()"> 隐藏归档项目
+        </label>
       </div>
     </div>
     <div id="taskList" style="flex:1; overflow:auto; min-height:0;"></div>
@@ -2533,6 +2536,7 @@ const FILTER_STATUS_KEY = 'tm-filter-status';
 const FILTER_PROJECT_KEY = 'tm-filter-project';
 const FILTER_PROJECT_ATTR_KEY = 'tm-filter-project-attr';
 const HIDE_COMPLETED_KEY = 'tm-hide-completed';
+const HIDE_ARCHIVED_KEY = 'tm-hide-archived';
 
 function saveFilterState(key, value) {
   localStorage.setItem(key, JSON.stringify(value));
@@ -2548,6 +2552,12 @@ function loadFilterState(key, defaultValue) {
 function onHideCompletedChange() {
   const checked = document.getElementById('hideCompletedProjects').checked;
   saveFilterState(HIDE_COMPLETED_KEY, checked);
+  renderTasks();
+}
+
+function onHideArchivedChange() {
+  const checked = document.getElementById('hideArchivedProjects').checked;
+  saveFilterState(HIDE_ARCHIVED_KEY, checked);
   renderTasks();
 }
 
@@ -2691,15 +2701,19 @@ function renderProjNav() {
     stat = {};
     _visibleProjects.forEach(v => { stat[v.project] = v; });
   } else {
-    // 尚未计算（例如页面刚加载）：按全量数据统计
+    // 尚未计算（例如页面刚加载）：按全量数据统计（归档项目同样遵循隐藏开关）
     baseList = order;
     stat = {};
     const all = {}, open = {};
+    const _hideArchChk = document.getElementById('hideArchivedProjects');
+    const _archHidden = (!_hideArchChk || _hideArchChk.checked) && !getDropdownValues('filterProjectAttr').includes('归档');
+    const _archAttrs = data.projectAttrs || {};
     data.tasks.forEach(t => {
       all[t.projectName] = (all[t.projectName] || 0) + 1;
       if (t.status !== '已完成') open[t.projectName] = (open[t.projectName] || 0) + 1;
     });
     baseList.forEach(p => { stat[p] = { count: all[p] || 0, open: open[p] || 0, total: all[p] || 0 }; });
+    if (_archHidden) baseList = baseList.filter(p => _archAttrs[p] !== '归档');
   }
 
   const list = baseList.filter(p => !kw ||
@@ -4319,6 +4333,10 @@ function renderTasks() {
   if (hideCompletedCheckbox) {
     hideCompletedCheckbox.checked = loadFilterState(HIDE_COMPLETED_KEY, true);
   }
+  const hideArchivedCheckbox = document.getElementById('hideArchivedProjects');
+  if (hideArchivedCheckbox) {
+    hideArchivedCheckbox.checked = loadFilterState(HIDE_ARCHIVED_KEY, true);
+  }
 
   // Stats
   const total = data.tasks.length;
@@ -4348,6 +4366,15 @@ function renderTasks() {
       return selectedAttrs.includes(a === '' ? '未设置' : a);
     });
   }
+  // 归档项目默认隐藏：仅当取消勾选「隐藏归档项目」或筛选器选中「归档」时才显示
+  const hideArchivedOn = !!(hideArchivedCheckbox && hideArchivedCheckbox.checked);
+  const archiveFilterOn = selectedAttrs.includes('归档');
+  const hiddenArchivedCount = (hideArchivedOn && !archiveFilterOn)
+    ? tasks.filter(t => ((data.projectAttrs && data.projectAttrs[t.projectName]) || '') === '归档').length
+    : 0;
+  if (hideArchivedOn && !archiveFilterOn) {
+    tasks = tasks.filter(t => ((data.projectAttrs && data.projectAttrs[t.projectName]) || '') !== '归档');
+  }
 
   // Group by project
   const groups = {};
@@ -4363,8 +4390,11 @@ function renderTasks() {
 
   if (tasks.length === 0 || (hideCompletedProjects && Object.values(groups).every(g => g.every(t => t.status === '已完成')))) {
     const hasAny = data.tasks.length > 0;
+    const archivedHint = hiddenArchivedCount > 0
+      ? `<p style="font-size:12px;color:var(--text-muted);margin-top:6px;">另有 ${hiddenArchivedCount} 个任务属于已归档项目，取消勾选「隐藏归档项目」或在项目属性筛选器中选择「归档」可查看</p>`
+      : '';
     document.getElementById('taskList').innerHTML = hasAny
-      ? '<div class="empty-state"><p>当前筛选条件下没有待办任务</p><p style="font-size:12px;color:var(--text-muted);margin-top:6px;">可尝试清空搜索词或调整筛选条件；若所有任务都已完成，取消勾选「隐藏已完成项目」即可查看</p></div>'
+      ? '<div class="empty-state"><p>当前筛选条件下没有待办任务</p><p style="font-size:12px;color:var(--text-muted);margin-top:6px;">可尝试清空搜索词或调整筛选条件；若所有任务都已完成，取消勾选「隐藏已完成项目」即可查看</p>' + archivedHint + '</div>'
       : '<div class="empty-state"><p>还没有任务</p><p style="font-size:12px;color:var(--text-muted);margin-top:6px;">点击右上角「＋ 新建任务」创建第一条任务；已有 Excel/CSV 数据可到「数据管理 → 数据导入」批量导入</p></div>';
     _visibleProjects = [];
     renderProjNav();
@@ -4529,7 +4559,13 @@ function setProjectAttr(projectName, value) {
   else data.projectAttrs[projectName] = value;
   saveData(data);
   renderTasks();
-  showToast('项目属性已更新：' + projectName + ' → ' + (value || '未设置'));
+  if (value === '归档') {
+    const hideArchivedOn = !!((document.getElementById('hideArchivedProjects') || {}).checked);
+    const archiveFilterOn = getDropdownValues('filterProjectAttr').includes('归档');
+    showToast('项目属性已更新：' + projectName + ' → 归档' + ((hideArchivedOn && !archiveFilterOn) ? '（已从列表隐藏，取消勾选「隐藏归档项目」或筛选「归档」可查看）' : ''));
+  } else {
+    showToast('项目属性已更新：' + projectName + ' → ' + (value || '未设置'));
+  }
 }
 
 // 延期记录时间线里交付件记录的归位日期：有开始处理日期时以它为准
