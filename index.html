@@ -778,6 +778,13 @@ tr.date-group-row:hover > td { background: #f1f5fb; }
 .drop-zone { border-radius: 10px; background: #f8fafd; border-color: #cfd9e8; }
 .file-chip { border-radius: 8px; border-color: #e1e8f2; }
 .attachment-item { border-radius: 8px; background: #f7f9fc; }
+.att-state { font-size: 11px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; border: 1px solid transparent; line-height: 1.6; }
+.att-state:empty { display: none; }
+.att-state-cloud { background: #e6f0ff; color: #1d4db8; border-color: #c9dcff; cursor: pointer; }
+.att-state-cloud:hover { background: #d6e5ff; }
+.att-state-local { background: #f1f5f9; color: #5c6b82; border-color: #dfe6ef; }
+.att-state-missing { background: #fdeaec; color: #b32631; border-color: #f3c2c8; }
+.att-state-warn { background: #fff4e0; color: #a16207; border-color: #f6dba4; }
 .version-tag { border-radius: 999px; padding: 0 7px; }
 .unplanned-tag { border-radius: 999px; padding: 0 7px; }
 .type-tag { border-radius: 999px; padding: 2px 9px; }
@@ -1708,10 +1715,48 @@ async function getUniqueFileName(subDir, name) {
   }
 }
 
+// 最近一次附件写盘失败的原因（调用方用 reportAttachSaveErrors 统一提示）
+var _lastAttachSaveErrors = [];
+
+// 存档目录权限：查询/申请读写授权。返回 'granted' | 'no-handle' | 'denied' | 'prompt'
+async function ensureArchivePermission(request) {
+  if (!_archiveHandle) return 'no-handle';
+  try {
+    var opts = { mode: 'readwrite' };
+    if (typeof _archiveHandle.queryPermission === 'function') {
+      var q = await _archiveHandle.queryPermission(opts);
+      if (q === 'granted') return 'granted';
+      if (!request) return q || 'prompt';
+    }
+    if (typeof _archiveHandle.requestPermission === 'function') {
+      var r = await _archiveHandle.requestPermission(opts);
+      return r === 'granted' ? 'granted' : 'denied';
+    }
+    return 'granted';
+  } catch (e) {
+    return 'denied';
+  }
+}
+
+// 写附件到本地存档目录：只有真正写盘成功的文件才返回；失败原因记入 _lastAttachSaveErrors，
+// 绝不产生指向空文件的附件记录（元数据与文件本体解耦，但记录必须对应真实文件）。
 async function saveAttachmentsToDisk(item, files) {
-  if (!_archiveHandle || !files || files.length === 0) return [];
+  _lastAttachSaveErrors = [];
+  if (!files || files.length === 0) return [];
+  if (!_archiveHandle) {
+    _lastAttachSaveErrors = files.map(function (f) { return f.name + '：未设置存档目录'; });
+    return [];
+  }
+  var perm = await ensureArchivePermission(true);
+  if (perm !== 'granted') {
+    _lastAttachSaveErrors = files.map(function (f) { return f.name + '：存档目录未授权'; });
+    return [];
+  }
   var subDir = await _getSubDirHandle(item);
-  if (!subDir) return [];
+  if (!subDir) {
+    _lastAttachSaveErrors = files.map(function (f) { return f.name + '：无法创建附件目录'; });
+    return [];
+  }
   var saved = [];
   for (var i = 0; i < files.length; i++) {
     var f = files[i];
@@ -1724,9 +1769,19 @@ async function saveAttachmentsToDisk(item, files) {
       saved.push({ name: uniqueName, size: f.size, type: f.type });
     } catch (e) {
       console.error('Failed to save file ' + f.name + ':', e);
+      _lastAttachSaveErrors.push(f.name + '：写入失败');
     }
   }
   return saved;
+}
+
+// 把最近一次附件写盘失败提示出来（附件未保存时明确告知，不静默吞掉）
+function reportAttachSaveErrors() {
+  if (!_lastAttachSaveErrors || !_lastAttachSaveErrors.length) return false;
+  var list = _lastAttachSaveErrors.slice();
+  _lastAttachSaveErrors = [];
+  showToast('附件未保存：' + list.join('；') + '（请到「数据管理 → 文档附件存档」设置或重新授权本地存档目录）', 'error');
+  return true;
 }
 
 // Delete an item's archive subfolder
@@ -1740,20 +1795,163 @@ async function deleteAttachmentsFolder(item) {
   }
 }
 
-// Open a file from an item's archive subfolder
-async function openAttachment(item, filename) {
+// 用 blob URL 在新标签页打开文件（打开后 60 秒回收）
+function openLocalFileBlob(fileOrBytes) {
+  var blob = (typeof Blob !== 'undefined' && fileOrBytes instanceof Blob) ? fileOrBytes : new Blob([fileOrBytes]);
+  var url = URL.createObjectURL(blob);
+  window.open(url, '_blank');
+  setTimeout(function() { URL.revokeObjectURL(url); }, 60000);
+}
+
+// 本地存档目录中该附件是否存在：true/false；无法判断（未授权）返回 null
+async function localAttachmentExists(item, filename) {
+  if (!_archiveHandle) return false;
+  var perm = await ensureArchivePermission(false);
+  if (perm === 'no-handle') return false;
+  if (perm !== 'granted') return null;
   var dir = await resolveArchiveDir(item, false);
-  if (!dir) { showToast('未找到该事项的本地附件目录', 'error'); return; }
-  try {
-    var subDir = dir.handle;
-    var fileHandle = await subDir.getFileHandle(filename);
-    var file = await fileHandle.getFile();
-    var url = URL.createObjectURL(file);
-    window.open(url, '_blank');
-    setTimeout(function() { URL.revokeObjectURL(url); }, 60000);
-  } catch (e) {
-    showToast('打不开文件（可能已被改名、移动或删除）。可在「数据管理 → 检查并修复附件目录」查看诊断', 'error');
+  if (!dir) {
+    try { dir = await ghFindArchiveDirById(item); } catch (e) { dir = null; }
   }
+  if (!dir) return false;
+  try { await dir.handle.getFileHandle(filename); return true; } catch (e) { return false; }
+}
+
+// 打开附件：正常从本地存档目录打开；本地缺失/未找到时按「降级路径」提示，
+// 云端（GitHub）有备份时给出【取回并打开】的显式确认（不自动联网、不自动下载）。
+async function openAttachment(item, filename, kind) {
+  kind = kind || 'temp';
+  if (!_archiveHandle) {
+    showToast('未设置存档目录：请到「数据管理 → 文档附件存档」设置后再打开', 'error');
+    return;
+  }
+  var perm = await ensureArchivePermission(true);
+  if (perm !== 'granted') {
+    await handleAttachmentLocalMissing(item, filename, kind, '存档目录未授权（请到「数据管理 → 文档附件存档」点击「重新授权」）', true);
+    return;
+  }
+  var dir = await resolveArchiveDir(item, false);
+  if (!dir) {
+    try { dir = await ghFindArchiveDirById(item); } catch (e) { dir = null; }
+  }
+  if (!dir) {
+    await handleAttachmentLocalMissing(item, filename, kind, '本地找不到该事项的附件目录（事项日期可能改过，或目录被移动/删除）');
+    return;
+  }
+  try {
+    var fileHandle = await dir.handle.getFileHandle(filename);
+    var file = await fileHandle.getFile();
+    openLocalFileBlob(file);
+  } catch (e) {
+    await handleAttachmentLocalMissing(item, filename, kind, '本地文件缺失（可能已被改名、移动或删除）');
+  }
+}
+
+// 本地打开失败的统一降级出口：不合用则明确告知原因；云端有备份时让用户选择是否取回并打开
+async function handleAttachmentLocalMissing(item, filename, kind, reason, authOnly) {
+  if (authOnly) { showToast(reason, 'error'); return; }
+  if (typeof ghCloudReady === 'function' && ghCloudReady()) {
+    var cfg = ghConfig();
+    var exists = null;
+    try { exists = await ghAttachmentExistsInCloud(cfg, item, filename, kind); } catch (e) { exists = null; }
+    if (exists) {
+      if (confirm(reason + '\n\nGitHub 云端有该附件的备份，是否从云端取回并打开？')) {
+        try {
+          var r = await ghRecoverAttachment(cfg, item, filename, kind);
+          openLocalFileBlob(new Blob([r.bytes]));
+          showToast(r.wrote ? '已从 GitHub 取回附件并打开' : '已从 GitHub 取回并打开（写回本地存档目录失败，下次可能仍需取回）', r.wrote ? undefined : 'info');
+        } catch (e) {
+          showToast('从 GitHub 取回失败：' + ((e && e.message) || '网络或权限错误'), 'error');
+        }
+      }
+      return;
+    }
+    if (exists === false) {
+      showToast(reason + '；云端（GitHub）也没有该附件的备份。可到「数据管理 → 检查并修复附件目录」查看诊断', 'error');
+      return;
+    }
+  }
+  showToast(reason + '。可到「数据管理 → 检查并修复附件目录」查看诊断', 'error');
+}
+
+// 按 kind + 事项 ID 找到附件所属的记录（临时事项 / 交付件更新）
+function findAttachmentOwner(kind, itemId) {
+  var d = loadData();
+  var list = kind === 'delivery' ? (d.deliveryItems || []) : (d.tempItems || []);
+  for (var i = 0; i < list.length; i++) { if (list[i] && list[i].id === itemId) return list[i]; }
+  return null;
+}
+
+// 更新详情弹窗内的附件状态标签（仅本地 / 仅云端 / 本地缺失 / 超 20MB 未同步；正常不标字）
+var _attStateCloudCache = null;
+async function refreshAttachmentStates() {
+  var els = Array.prototype.slice.call(document.querySelectorAll('.att-state'));
+  if (!els.length) return;
+  var localKnown = {};
+  for (var i = 0; i < els.length; i++) {
+    var el = els[i];
+    var it = findAttachmentOwner(el.dataset.kind, el.dataset.item);
+    var key = el.dataset.kind + '|' + el.dataset.item + '|' + el.dataset.name;
+    if (it) {
+      var ex = await localAttachmentExists(it, el.dataset.name);
+      if (ex !== null) localKnown[key] = ex;
+    }
+  }
+  var cloudMap = null, cloudCfg = null;
+  if (typeof ghCloudReady === 'function' && ghCloudReady()) {
+    cloudCfg = ghConfig();
+    try {
+      var cfgKey = cloudCfg.repo + '|' + cloudCfg.branch + '|' + cloudCfg.attPath;
+      if (_attStateCloudCache && _attStateCloudCache.cfgKey === cfgKey && Date.now() - _attStateCloudCache.at < 30000) {
+        cloudMap = _attStateCloudCache.map; cloudCfg = _attStateCloudCache.cfg;
+      } else {
+        cloudMap = await ghListRemoteAttachments(cloudCfg);
+        _attStateCloudCache = { at: Date.now(), map: cloudMap, cfg: cloudCfg, cfgKey: cfgKey };
+      }
+    } catch (e) { cloudMap = null; }
+  }
+  els.forEach(function (el) {
+    var kind = el.dataset.kind, itemId = el.dataset.item, name = el.dataset.name;
+    var size = Number(el.dataset.size || 0);
+    var key = kind + '|' + itemId + '|' + name;
+    if (!(key in localKnown)) return; // 本地无法确认（未授权等）→ 不妄下结论
+    var label = '', cls = '', title = '';
+    if (size > GH_MAX_ATTACHMENT) {
+      label = '超 20MB 未同步'; cls = 'att-state-warn'; title = '本地已归档，但超过 20MB 不会同步到 GitHub';
+    } else if (localKnown[key]) {
+      if (cloudMap && cloudCfg && !cloudMap[ghAttachmentPath(cloudCfg, itemId, name, kind)]) {
+        label = '仅本地'; cls = 'att-state-local'; title = '本地已有，尚未上传到 GitHub 云端';
+      }
+    } else {
+      if (cloudMap && cloudCfg && cloudMap[ghAttachmentPath(cloudCfg, itemId, name, kind)]) {
+        label = '仅云端'; cls = 'att-state-cloud'; title = '本地缺失，GitHub 云端有备份，点击从云端取回';
+      } else if (cloudMap && cloudCfg) {
+        label = '本地缺失'; cls = 'att-state-missing'; title = '本地与 GitHub 云端均未找到该文件';
+      } else {
+        label = '本地缺失'; cls = 'att-state-missing'; title = '本地未找到该文件（云端状态未知：未配置 GitHub 或查询失败）';
+      }
+    }
+    el.textContent = label;
+    el.className = 'att-state' + (cls ? ' ' + cls : '');
+    el.title = title;
+    el.onclick = (cls === 'att-state-cloud') ? function () { recoverAttachmentFromCloud(kind, itemId, name); } : null;
+  });
+}
+
+// 从 GitHub 云端取回单个附件并写回本地存档目录，然后刷新详情弹窗
+async function recoverAttachmentFromCloud(kind, itemId, fileName) {
+  var item = findAttachmentOwner(kind, itemId);
+  if (!item) return;
+  if (!ghCloudReady()) { showToast('未配置 GitHub 同步，无法从云端取回', 'error'); return; }
+  var cfg = ghConfig();
+  try {
+    var r = await ghRecoverAttachment(cfg, item, fileName, kind);
+    if (r.wrote) showToast('已从 GitHub 取回附件并写入本地存档目录');
+    else showToast('已从 GitHub 取回，但写回本地存档目录失败（请检查存档目录授权）', 'info');
+  } catch (e) {
+    showToast('从 GitHub 取回失败：' + ((e && e.message) || '网络或权限错误'), 'error');
+  }
+  if (kind === 'delivery') showDeliveryItemDetail(itemId); else showTempItemDetail(itemId);
 }
 
 // Delete a single attachment file from disk and metadata
@@ -3911,6 +4109,7 @@ async function saveTaskVersion(taskId) {
       try {
         const host = { id: genId(), date: dOnly(verDate) };
         const saved = await saveAttachmentsToDisk(host, files);
+        reportAttachSaveErrors();
         if (saved.length) {
           verRec.attachmentHost = host;
           verRec.attachments = saved;
@@ -5603,6 +5802,7 @@ try {
       // Save new pending files to disk
       if (_pendingFiles.length > 0) {
         var newSaved = await saveAttachmentsToDisk(oldItem, _pendingFiles);
+        reportAttachSaveErrors();
         if (newSaved.length > 0) {
           oldItem.attachments = (oldItem.attachments || []).concat(newSaved);
         }
@@ -5629,6 +5829,7 @@ try {
     // Save pending files to disk
     if (_pendingFiles.length > 0) {
       var saved = await saveAttachmentsToDisk(newItem, _pendingFiles);
+      reportAttachSaveErrors();
       if (saved.length > 0) {
         newItem.attachments = saved;
       }
@@ -6460,6 +6661,7 @@ try {
 
       if (_pendingFiles.length > 0) {
         var newSaved = await saveAttachmentsToDisk(oldItem, _pendingFiles);
+        reportAttachSaveErrors();
         if (newSaved.length > 0) {
           oldItem.attachments = (oldItem.attachments || []).concat(newSaved);
         }
@@ -6490,6 +6692,7 @@ try {
 
     if (_pendingFiles.length > 0) {
       var saved = await saveAttachmentsToDisk(newItem, _pendingFiles);
+      reportAttachSaveErrors();
       if (saved.length > 0) {
         newItem.attachments = saved;
       }
@@ -6591,12 +6794,13 @@ function showDeliveryItemDetail(deliveryId) {
   var hasArchive = hasArchivePath();
   var attachCount = item.attachments ? item.attachments.length : 0;
 
-  if (hasArchive && attachCount > 0) {
+  if (attachCount > 0) {
     var attachItems = item.attachments.map(function(a) {
       var safeName = esc(a.name);
       return '<div class="attachment-item">' +
         '<span class="attachment-item-name" title="' + safeName + '">📎 ' + safeName + '</span>' +
         '<span class="attachment-item-size">' + formatFileSize(a.size) + '</span>' +
+        '<span class="att-state" data-kind="delivery" data-item="' + esc(deliveryId) + '" data-name="' + escAttr(a.name) + '" data-size="' + (a.size || 0) + '"></span>' +
         '<button class="btn btn-outline btn-sm" onclick="openDeliveryAttachmentById(\'' + esc(deliveryId) + '\',' + jsArg(a.name) + ')">打开</button>' +
         '<button class="btn btn-danger btn-sm" onclick="deleteDeliveryAttachmentById(\'' + esc(deliveryId) + '\',' + jsArg(a.name) + ')">删除</button>' +
         '</div>';
@@ -6633,12 +6837,13 @@ function showDeliveryItemDetail(deliveryId) {
     <div style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">导致延期：${processDelayDisplay}</div>
     ${attachmentSection}
   `);
+  refreshAttachmentStates();
 }
 
 function openDeliveryAttachmentById(deliveryId, filename) {
   var data = loadData();
   var item = data.deliveryItems.find(function(t) { return t.id === deliveryId; });
-  if (item) { openAttachment(item, filename); }
+  if (item) { openAttachment(item, filename, 'delivery'); }
 }
 
 function deleteDeliveryAttachmentById(deliveryId, filename) {
@@ -6994,12 +7199,13 @@ function showTempItemDetail(tempId) {
   var hasArchive = hasArchivePath();
   var attachCount = item.attachments ? item.attachments.length : 0;
 
-  if (hasArchive && attachCount > 0) {
+  if (attachCount > 0) {
     var attachItems = item.attachments.map(function(a) {
       var safeName = esc(a.name);
       return '<div class="attachment-item">' +
         '<span class="attachment-item-name" title="' + safeName + '">📎 ' + safeName + '</span>' +
         '<span class="attachment-item-size">' + formatFileSize(a.size) + '</span>' +
+        '<span class="att-state" data-kind="temp" data-item="' + esc(tempId) + '" data-name="' + escAttr(a.name) + '" data-size="' + (a.size || 0) + '"></span>' +
         '<button class="btn btn-outline btn-sm" onclick="openAttachmentById(\'' + esc(tempId) + '\',' + jsArg(a.name) + ')">打开</button>' +
         '<button class="btn btn-danger btn-sm" onclick="deleteAttachmentById(\'' + esc(tempId) + '\',' + jsArg(a.name) + ')">删除</button>' +
         '</div>';
@@ -7034,12 +7240,13 @@ function showTempItemDetail(tempId) {
     </div>
     ${attachmentSection}
   `);
+  refreshAttachmentStates();
 }
 
 function openAttachmentById(tempId, filename) {
   var data = loadData();
   var item = data.tempItems.find(function(t) { return t.id === tempId; });
-  if (item) { openAttachment(item, filename); }
+  if (item) { openAttachment(item, filename, 'temp'); }
 }
 
 // ====== Review / Summary ======
@@ -8366,13 +8573,29 @@ async function ghRenameArchiveDir(oldHandle, newName) {
 async function ghScanArchiveIssues() {
   if (!hasArchivePath()) { showToast('请先设置存档路径', 'error'); return; }
   const box = document.getElementById('archiveRepairResult');
+  // 未授权绝不能报「全部正常」：先申请/确认存档目录读写授权
+  const perm = await ensureArchivePermission(true);
+  if (perm !== 'granted') {
+    if (box) box.innerHTML = '<span style="color:#dc3545;">无法检查：未授权存档目录。请先点击上方「重新授权」。</span>';
+    showToast('未授权存档目录，无法检查附件', 'error');
+    return;
+  }
   if (box) box.innerHTML = '<span style="color:var(--text-secondary);">正在检查附件目录…</span>';
   const data = loadData();
   const entries = [];
   (data.tempItems || []).forEach(i => entries.push({ item: i, kind: 'temp' }));
   (data.deliveryItems || []).forEach(i => entries.push({ item: i, kind: 'delivery' }));
 
-  const dirs = [], files = [];
+  // 云端（GitHub）附件清单：能拿到时，把「本地缺失但云端有」单独归类为「仅云端存在」，不算缺失误报
+  let cloudCfg = null, cloudMap = null;
+  if (ghCloudReady()) {
+    try {
+      cloudCfg = ghConfig();
+      cloudMap = await ghListRemoteAttachments(cloudCfg);
+    } catch (e) { cloudMap = null; }
+  }
+
+  const dirs = [], files = [], cloudOnly = [];
   let checked = 0;
   for (const e of entries) {
     const atts = e.item.attachments || [];
@@ -8386,24 +8609,44 @@ async function ghScanArchiveIssues() {
       dir = await ghFindArchiveDirById(e.item);
       if (dir) dirNameUsed = dir.name;
     }
-    if (!dir) {
-      files.push({ label: e.item.description || e.item.id, kind: e.kind, itemId: e.item.id, names: atts.map(a => a.name), actual: [], dirGone: true });
-      continue;
-    }
-    if (dirNameUsed !== standard) dirs.push({ item: e.item, kind: e.kind, oldName: dirNameUsed, newName: standard });
     let actual = [];
-    try {
-      for await (const fh of dir.handle.values()) { if (fh.kind === 'file') actual.push(fh.name); }
-    } catch (err3) {
-      console.warn('读取附件目录内容失败:', dirNameUsed, err3);
+    let dirGone = false;
+    if (!dir) {
+      dirGone = true;
+    } else {
+      if (dirNameUsed !== standard) dirs.push({ item: e.item, kind: e.kind, oldName: dirNameUsed, newName: standard });
+      try {
+        for await (const fh of dir.handle.values()) { if (fh.kind === 'file') actual.push(fh.name); }
+      } catch (err3) {
+        console.warn('读取附件目录内容失败:', dirNameUsed, err3);
+      }
     }
     const missing = atts.filter(a => !actual.includes(a.name));
-    if (missing.length) files.push({ label: e.item.description || e.item.id, kind: e.kind, itemId: e.item.id, names: missing.map(a => a.name), actual: actual });
+    const localMissing = [];
+    missing.forEach(a => {
+      const p = cloudCfg && cloudMap ? ghAttachmentPath(cloudCfg, e.item.id, a.name, e.kind) : null;
+      if (p && cloudMap[p]) {
+        cloudOnly.push({ label: e.item.description || e.item.id, kind: e.kind, itemId: e.item.id, name: a.name });
+      } else {
+        localMissing.push(a);
+      }
+    });
+    if (localMissing.length) {
+      files.push({ label: e.item.description || e.item.id, kind: e.kind, itemId: e.item.id, names: localMissing.map(a => a.name), actual: actual, dirGone: dirGone, cloudChecked: !!cloudMap });
+    }
   }
 
-  _archiveIssues = { dirs: dirs, files: files };
+  _archiveIssues = { dirs: dirs, files: files, cloudOnly: cloudOnly };
   renderArchiveRepairResult();
-  showToast(dirs.length || files.length ? `检查完成：${dirs.length} 个目录名待修复，${files.length} 个事项有附件缺失` : '检查完成：一切正常');
+  if (dirs.length || files.length || cloudOnly.length) {
+    const parts = [];
+    if (dirs.length) parts.push(`${dirs.length} 个目录名待修复`);
+    if (files.length) parts.push(`${files.length} 个事项有附件缺失`);
+    if (cloudOnly.length) parts.push(`${cloudOnly.length} 个附件仅云端存在`);
+    showToast('检查完成：' + parts.join('，'));
+  } else {
+    showToast('检查完成：一切正常');
+  }
 }
 
 function renderArchiveRepairResult() {
@@ -8411,7 +8654,8 @@ function renderArchiveRepairResult() {
   if (!box) return;
   const dirs = _archiveIssues.dirs || [];
   const files = _archiveIssues.files || [];
-  if (!dirs.length && !files.length) {
+  const cloudOnly = _archiveIssues.cloudOnly || [];
+  if (!dirs.length && !files.length && !cloudOnly.length) {
     box.innerHTML = '<span style="color:#198754;">附件目录全部正常，无需修复。</span>';
     return;
   }
@@ -8425,9 +8669,18 @@ function renderArchiveRepairResult() {
       <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="ghRepairAllArchiveDirs()">一键修复为标准目录名</button>
     </div>`;
   }
+  if (cloudOnly.length) {
+    html += `<div style="margin-bottom:10px; padding:8px 10px; background:var(--info-bg); border-radius:6px;">
+      <div style="font-weight:600; color:var(--info-text); margin-bottom:6px;">${cloudOnly.length} 个附件仅云端（GitHub）存在，本地缺失</div>
+      <div style="max-height:150px; overflow-y:auto; font-size:12px; color:#666;">
+        ${cloudOnly.map(c => `<div>「${escAttr(String(c.label).slice(0, 20))}」：${escAttr(c.name)}</div>`).join('')}
+      </div>
+      <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="ghDownloadCloudOnlyAttachments()">全部下载到本地</button>
+    </div>`;
+  }
   if (files.length) {
     html += `<div style="padding:8px 10px; background:#f8d7da; border-radius:6px;">
-      <div style="font-weight:600; color:#842029; margin-bottom:6px;">${files.length} 个事项存在附件文件缺失（改名 / 移动 / 已删除，自动修复不了）</div>
+      <div style="font-weight:600; color:#842029; margin-bottom:6px;">${files.length} 个事项存在附件文件缺失（本地${files[0] && files[0].cloudChecked ? '与云端' : ''}均未找到，自动修复不了）</div>
       <div style="max-height:150px; overflow-y:auto; font-size:12px; color:#666;">
         ${files.map(f => `<div>「${escAttr(String(f.label).slice(0, 20))}」缺失：${escAttr(f.names.join('、'))}${f.dirGone ? '（整个目录都不存在）' : (f.actual.length ? `<br>目录内现有：${escAttr(f.actual.join('、'))}` : '')}</div>`).join('')}
       </div>
@@ -8435,6 +8688,30 @@ function renderArchiveRepairResult() {
     </div>`;
   }
   box.innerHTML = html;
+}
+
+// 把体检中「仅云端存在」的附件逐个从 GitHub 取回并写入本地存档目录
+async function ghDownloadCloudOnlyAttachments() {
+  const list = (_archiveIssues.cloudOnly || []).slice();
+  if (!list.length) return;
+  if (!hasArchivePath()) { showToast('请先设置存档路径', 'error'); return; }
+  const perm = await ensureArchivePermission(true);
+  if (perm !== 'granted') { showToast('未授权存档目录，请先点击「重新授权」', 'error'); return; }
+  const cfg = ghConfig();
+  const box = document.getElementById('archiveRepairResult');
+  let ok = 0, fail = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (box) box.innerHTML = `<span style="color:var(--text-secondary);">正在从云端取回 ${i + 1}/${list.length}：${escAttr(c.name)}</span>`;
+    try {
+      const item = findAttachmentOwner(c.kind, c.itemId);
+      if (!item) { fail++; continue; }
+      const r = await ghRecoverAttachment(cfg, item, c.name, c.kind);
+      if (r.wrote) ok++; else fail++;
+    } catch (e) { fail++; }
+  }
+  await ghScanArchiveIssues();
+  showToast('从云端取回完成：成功 ' + ok + ' 个' + (fail ? '，失败 ' + fail + ' 个' : ''), fail ? 'info' : undefined);
 }
 
 async function ghRepairAllArchiveDirs() {
@@ -9067,6 +9344,34 @@ async function ghListRemoteAttachments(cfg) {
   return map;
 }
 
+// GitHub 云端是否可用（已配置仓库 + 有访问令牌；只判断配置，不发请求）
+function ghCloudReady() {
+  try {
+    var cfg = ghConfig();
+    return !!(cfg.repo && ghGetToken());
+  } catch (e) { return false; }
+}
+
+// 在远端附件清单里查某附件是否存在：true / false / null（无法判断：清单不可用）
+async function ghAttachmentExistsInCloud(cfg, item, fileName, kind) {
+  try {
+    var map = await ghListRemoteAttachments(cfg);
+    if (!map) return null;
+    return !!map[ghAttachmentPath(cfg, item.id, fileName, kind)];
+  } catch (e) {
+    return null;
+  }
+}
+
+// 从 GitHub 取回单个附件并写回本地存档目录（写盘失败也返回字节，便于临时打开）
+// 返回 { bytes, wrote }
+async function ghRecoverAttachment(cfg, item, fileName, kind) {
+  var f = await ghFetchFile(cfg, ghAttachmentPath(cfg, item.id, fileName, kind));
+  var wrote = false;
+  try { wrote = await ghWriteLocalAttachment(item, fileName, f.bytes); } catch (e) {}
+  return { bytes: f.bytes, wrote: wrote };
+}
+
 // 读本地存档目录里的附件文件；返回 { file, reason }，reason 用于告知跳过原因
 async function ghReadLocalAttachment(item, fileName) {
   if (!_archiveHandle) return { file: null, reason: '未授权存档目录' };
@@ -9114,6 +9419,9 @@ async function ghUploadAttachments(cfg, data) {
   const empty = { uploaded: 0, unchanged: 0, skipped: 0, total: 0, noHandle: false, details: [], orphan: 0 };
   if (!list.length) return empty;
   if (!hasArchivePath()) return Object.assign({}, empty, { skipped: list.length, total: list.length, noHandle: true });
+  // 存档目录未授权：附件全部跳过（不阻断 JSON 上传），由调用方提示「附件未上传（未授权存档目录）」
+  var upPerm = await ensureArchivePermission(true);
+  if (upPerm !== 'granted') return Object.assign({}, empty, { skipped: list.length, total: list.length, noHandle: true });
 
   // 增量：先取一次远端附件清单（path -> blob sha），内容一致的直接跳过，不再重传
   let remoteMap = null;
@@ -9190,9 +9498,12 @@ async function ghDownloadAttachments(cfg, data) {
   (data.deliveryItems || []).forEach(item => {
     (item.attachments || []).forEach(a => list.push({ item: item, name: a.name, size: a.size || 0, kind: 'delivery' }));
   });
-  const empty = { saved: 0, unchanged: 0, missing: 0, total: 0, noHandle: false, details: [] };
+  const empty = { saved: 0, unchanged: 0, missing: 0, total: 0, noHandle: false, needAuth: false, details: [] };
   if (!list.length) return empty;
   if (!hasArchivePath()) return Object.assign({}, empty, { missing: list.length, total: list.length, noHandle: true });
+  // 存档目录未授权：附件跳过不下载（不阻断 JSON 拉取），提示「N 个附件在云端待下载，授权后重试」
+  var dlPerm = await ensureArchivePermission(true);
+  if (dlPerm !== 'granted') return Object.assign({}, empty, { missing: list.length, total: list.length, noHandle: true, needAuth: true });
 
   let saved = 0, unchanged = 0, missing = 0;
   const details = [];
@@ -9346,7 +9657,9 @@ async function ghPull() {
     if (cfg.syncAttachments) {
       const att = await ghDownloadAttachments(cfg, obj);
       if (att.noHandle) {
-        attNote = '附件未还原：未设置存档路径（设置后重新拉取即可）';
+        attNote = att.needAuth
+          ? `附件未还原：${att.missing} 个附件在云端待下载，存档目录未授权（授权后重新拉取即可）`
+          : `附件未还原：${att.missing} 个附件在云端待下载，未设置存档路径（设置后重新拉取即可）`;
       } else {
         const parts = [];
         if (att.saved > 0) parts.push(`下载 ${att.saved}`);
