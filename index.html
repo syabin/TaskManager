@@ -145,7 +145,8 @@ html.nav-expanded .proj-nav-toggle::before, body.nav-expanded .proj-nav-toggle::
 .btn-outline:hover { background: var(--bg-light); }
 
 .card { background: var(--bg-white); border-radius: 8px; margin-bottom: 16px; box-shadow: 0 1px 3px var(--shadow); display: flex; flex-direction: column; overflow: hidden; flex: 1; min-height: 0; }
-/* 数据管理 Tab：多张卡片按内容高度排列（内容本身就撑满窗口，不额外拉伸以免出现多余滚动条） */
+/* 数据管理 Tab：多张卡片按内容高度排列，卡片总高常超出窗口，需允许纵向滚动，否则底部内容会被 overflow:hidden 截断 */
+#tab-data { overflow-y: auto; overflow-x: hidden; }
 #tab-data .card { flex: 0 0 auto; }
 /* 任务管理/汇总/数据管理/延期记录 Tab：卡片统一水平内边距 20px，标题、筛选、表格左对齐（延期记录底部为分页条，不留白） */
 #tab-tasks .card, #tab-review .card, #tab-data .card, #tab-heatmap .card { padding: 0 20px 16px; }
